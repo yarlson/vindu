@@ -72,12 +72,17 @@ final class WindowPresentationController: NSObject, NSWindowDelegate {
     var onQuit: (() -> Void)?
 
     private var presentedWindows: [ObjectIdentifier: NSWindow] = [:]
+    private var closeHandlers: [ObjectIdentifier: () -> Void] = [:]
     private var menuInstalled = false
 
-    func present(_ window: NSWindow) {
+    func present(_ window: NSWindow, onClose: (() -> Void)? = nil) {
         installMainMenuIfNeeded()
         window.delegate = self
-        presentedWindows[ObjectIdentifier(window)] = window
+        let key = ObjectIdentifier(window)
+        presentedWindows[key] = window
+        if let onClose {
+            closeHandlers[key] = onClose
+        }
         if NSApp.activationPolicy() != .regular {
             NSApp.setActivationPolicy(.regular)
         }
@@ -91,7 +96,10 @@ final class WindowPresentationController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
-        presentedWindows.removeValue(forKey: ObjectIdentifier(window))
+        let key = ObjectIdentifier(window)
+        presentedWindows.removeValue(forKey: key)
+        let handler = closeHandlers.removeValue(forKey: key)
+        handler?()
         if presentedWindows.isEmpty {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.presentedWindows.isEmpty else { return }
@@ -160,12 +168,15 @@ final class WindowPresentationController: NSObject, NSWindowDelegate {
 enum AppBundleRelocator {
     enum RelocationError: Error, LocalizedError {
         case notAnAppBundle
+        case alreadyAtDestination
         case copyFailed(String)
 
         var errorDescription: String? {
             switch self {
             case .notAnAppBundle:
                 return "Vindu is not running from an application bundle."
+            case .alreadyAtDestination:
+                return "Vindu is already installed in /Applications."
             case .copyFailed(let reason):
                 return "Could not move Vindu.app to /Applications: \(reason)"
             }
@@ -174,28 +185,60 @@ enum AppBundleRelocator {
 
     static func installToApplicationsAndRelaunch(
         bundleURL: URL = Bundle.main.bundleURL,
-        fileManager: FileManager = .default
+        fileManager: FileManager = .default,
+        onLaunchFailure: @escaping (String) -> Void = { _ in }
     ) throws {
         guard bundleURL.pathExtension.lowercased() == "app" else {
             throw RelocationError.notAnAppBundle
         }
         let destination = URL(fileURLWithPath: "/Applications")
             .appendingPathComponent(bundleURL.lastPathComponent)
+        guard bundleURL.standardizedFileURL != destination.standardizedFileURL else {
+            throw RelocationError.alreadyAtDestination
+        }
+
         do {
+            let stagingDir = try fileManager.url(
+                for: .itemReplacementDirectory,
+                in: .userDomainMask,
+                appropriateFor: destination,
+                create: true
+            )
+            defer { try? fileManager.removeItem(at: stagingDir) }
+
+            let stagedBundle = stagingDir.appendingPathComponent(bundleURL.lastPathComponent)
+            try fileManager.copyItem(at: bundleURL, to: stagedBundle)
+            stripQuarantine(at: stagedBundle.path)
+
             if fileManager.fileExists(atPath: destination.path) {
-                try fileManager.removeItem(at: destination)
+                _ = try fileManager.replaceItemAt(destination, withItemAt: stagedBundle)
+            } else {
+                try fileManager.moveItem(at: stagedBundle, to: destination)
             }
-            try fileManager.copyItem(at: bundleURL, to: destination)
         } catch {
             throw RelocationError.copyFailed(error.localizedDescription)
         }
 
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
-        NSWorkspace.shared.openApplication(at: destination, configuration: configuration) { _, _ in
+        NSWorkspace.shared.openApplication(at: destination, configuration: configuration) { _, error in
             DispatchQueue.main.async {
-                NSApp.terminate(nil)
+                if let error {
+                    onLaunchFailure("Copied to /Applications, but relaunch failed: \(error.localizedDescription)")
+                } else {
+                    NSApp.terminate(nil)
+                }
             }
         }
+    }
+
+    private static func stripQuarantine(at path: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
+        process.arguments = ["-dr", "com.apple.quarantine", path]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try? process.run()
+        process.waitUntilExit()
     }
 }

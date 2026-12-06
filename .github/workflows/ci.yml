@@ -64,7 +64,9 @@ jobs:
 
       - name: Validate packaging scripts and Cask template
         run: |
-          bash -n scripts/package-app.sh scripts/build-dmg.sh scripts/notarize.sh
+          for script in scripts/package-app.sh scripts/build-dmg.sh scripts/notarize.sh; do
+            bash -n "$script"
+          done
           mkdir -p /tmp/vindu-cask-check/Casks
           sed -e 's/__TAG__/v0.0.0/g' \
               -e 's/__VERSION__/0.0.0/g' \

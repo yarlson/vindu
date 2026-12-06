@@ -55,6 +55,11 @@ enum BarZone: String, CaseIterable, Identifiable {
     }
 }
 
+extension UTType {
+    static let vinduBarItem = UTType(exportedAs: "dev.yarlson.vindu.bar-item", conformingTo: .data)
+    static let vinduWorkspaceChip = UTType(exportedAs: "dev.yarlson.vindu.workspace-chip", conformingTo: .data)
+}
+
 struct DraggedBarItem: Codable, Hashable, Transferable {
     let configName: String
 
@@ -84,7 +89,7 @@ struct DraggedBarItem: Codable, Hashable, Transferable {
     }
 
     static var transferRepresentation: some TransferRepresentation {
-        CodableRepresentation(contentType: .plainText)
+        CodableRepresentation(contentType: .vinduBarItem)
     }
 }
 
@@ -92,7 +97,7 @@ struct DraggedWorkspace: Codable, Hashable, Transferable {
     let workspaceID: Int
 
     static var transferRepresentation: some TransferRepresentation {
-        CodableRepresentation(contentType: .plainText)
+        CodableRepresentation(contentType: .vinduWorkspaceChip)
     }
 }
 
@@ -210,6 +215,10 @@ final class SettingsModel {
         self.loginItemStatus = loginItemManager.status
         self.cliStatus = cliInstaller.status(bundledCLIPath: bundledCLIPath())
         self.legacyAgents = legacyServiceManager.detectInstalledAgents()
+    }
+
+    var isReadOnlyConfigurationOnly: Bool {
+        status.activeSchema == nil
     }
 
     func syncExternal(snapshot: ConfigurationSnapshot?,
@@ -401,20 +410,22 @@ final class SettingsModel {
         updateWindows(rules)
     }
 
-    func addWindowRule(_ rule: NativeWindowRule) {
+    @discardableResult
+    func addWindowRule(_ rule: NativeWindowRule) -> Bool {
         var rules = snapshot.windows.rules
         rules.append(rule)
-        updateWindows(rules)
+        return updateWindows(rules)
     }
 
     func removeWindowRule(at index: Int) {
         guard snapshot.windows.rules.indices.contains(index) else { return }
         var rules = snapshot.windows.rules
         rules.remove(at: index)
-        updateWindows(rules)
+        _ = updateWindows(rules)
     }
 
-    private func updateWindows(_ rules: [NativeWindowRule]) {
+    @discardableResult
+    private func updateWindows(_ rules: [NativeWindowRule]) -> Bool {
         let updated = ConfigurationSnapshot(
             schema: snapshot.schema,
             layout: snapshot.layout,
@@ -425,7 +436,7 @@ final class SettingsModel {
             startup: snapshot.startup,
             windows: WindowsConfiguration(rules: rules)
         )
-        apply(updated)
+        return apply(updated)
     }
 
     // MARK: - Focus & menu bar
@@ -497,9 +508,10 @@ final class SettingsModel {
 
     func uninstallCLISymlink() {
         errorMessage = nil
+        guard let target = bundledCLIPath() else { return }
         do {
-            try cliInstaller.uninstall()
-            cliStatus = cliInstaller.status(bundledCLIPath: bundledCLIPath())
+            try cliInstaller.uninstall(expectedTarget: target)
+            cliStatus = cliInstaller.status(bundledCLIPath: target)
             statusMessage = "Removed vinductl symlink."
         } catch {
             errorMessage = "\(error)"
@@ -534,14 +546,21 @@ final class SettingsModel {
         }
     }
 
-    private func apply(_ candidate: ConfigurationSnapshot) {
+    @discardableResult
+    private func apply(_ candidate: ConfigurationSnapshot) -> Bool {
         errorMessage = nil
         statusMessage = nil
+        guard !isReadOnlyConfigurationOnly else {
+            errorMessage = "vindu.toml has errors and is locked against overwriting. Fix it in an editor or click Reset to Defaults."
+            return false
+        }
         switch saveHandler(candidate) {
         case .activated(let validated):
             snapshot = validated
+            return true
         case .rejected(let diagnostics), .configurationOnly(let diagnostics):
             errorMessage = diagnostics.map(\.message).joined(separator: "; ")
+            return false
         }
     }
 }

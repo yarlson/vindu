@@ -92,7 +92,7 @@ if [[ "$SIGN_IDENTITY" != "-" ]]; then
   SIGN_ARGS+=(--timestamp)
 fi
 
-codesign "${SIGN_ARGS[@]}" "$OUTPUT_APP/Contents/MacOS/vinductl"
+codesign "${SIGN_ARGS[@]}" --identifier dev.yarlson.vindu.vinductl "$OUTPUT_APP/Contents/MacOS/vinductl"
 codesign "${SIGN_ARGS[@]}" "$OUTPUT_APP"
 codesign --verify --deep --strict --verbose=2 "$OUTPUT_APP"
 echo "Packaged and signed $OUTPUT_APP (version $VERSION)"

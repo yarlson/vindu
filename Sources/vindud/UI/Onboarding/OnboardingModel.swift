@@ -37,11 +37,21 @@ final class OnboardingModel {
     var accessibilityGranted: Bool
     var loginItemStatus: LoginItemStatus
     var cliStatus: CLISymlinkStatus
-    var selectedLayout: LayoutKind
-    var enableDesktopBar: Bool
+    var selectedLayout: LayoutKind {
+        didSet {
+            if !suppressPreferenceTracking { userModifiedPreferences = true }
+        }
+    }
+    var enableDesktopBar: Bool {
+        didSet {
+            if !suppressPreferenceTracking { userModifiedPreferences = true }
+        }
+    }
     var statusMessage: String?
     var errorMessage: String?
 
+    private var userModifiedPreferences = false
+    private var suppressPreferenceTracking = false
     private let legacyServiceManager: LegacyServiceManager
     private let loginItemManager: LoginItemManaging
     private let cliInstaller: CLISymlinkInstaller
@@ -49,12 +59,13 @@ final class OnboardingModel {
     private let checkAccessibility: () -> Bool
     private let promptAccessibility: () -> Void
     private let openAccessibilitySettingsAction: () -> Void
-    private let relocateToApplicationsAction: () throws -> Void
+    private let relocateToApplicationsAction: (@escaping (String) -> Void) throws -> Void
     private let applyInitialPreferencesAction: (LayoutKind, Bool) -> [LocatedConfigDiagnostic]
+    private let markCompletedAction: () -> Void
     private let onAccessibilityGranted: () -> Void
     private let onLegacyServicesCleared: () -> Void
     private let onFinish: () -> Void
-    private var pollTimer: Timer?
+    @ObservationIgnored nonisolated(unsafe) private var pollTimer: Timer?
 
     init(bundleLocation: AppBundleLocation = AppBundleLocation.classify(bundlePath: Bundle.main.bundlePath),
          legacyServiceManager: LegacyServiceManager = LegacyServiceManager(),
@@ -71,10 +82,13 @@ final class OnboardingModel {
          openAccessibilitySettings: @escaping () -> Void = {
              NSWorkspace.shared.open(VinduAppIdentity.accessibilitySettingsURL)
          },
-         relocateToApplications: @escaping () throws -> Void = {
-             try AppBundleRelocator.installToApplicationsAndRelaunch()
+         relocateToApplications: @escaping (@escaping (String) -> Void) throws -> Void = { onFailure in
+             try AppBundleRelocator.installToApplicationsAndRelaunch(onLaunchFailure: onFailure)
          },
          applyInitialPreferences: @escaping (LayoutKind, Bool) -> [LocatedConfigDiagnostic] = { _, _ in [] },
+         markCompleted: @escaping () -> Void = {
+             UserDefaults.standard.set(true, forKey: VinduAppIdentity.onboardingCompletedDefaultsKey)
+         },
          onAccessibilityGranted: @escaping () -> Void = {},
          onLegacyServicesCleared: @escaping () -> Void = {},
          onFinish: @escaping () -> Void = {}) {
@@ -83,13 +97,16 @@ final class OnboardingModel {
         self.loginItemManager = loginItemManager
         self.cliInstaller = cliInstaller
         self.bundledCLIPath = bundledCLIPath
+        self.suppressPreferenceTracking = true
         self.selectedLayout = initialLayout
         self.enableDesktopBar = initialBarEnabled
+        self.suppressPreferenceTracking = false
         self.checkAccessibility = checkAccessibility
         self.promptAccessibility = promptAccessibility
         self.openAccessibilitySettingsAction = openAccessibilitySettings
         self.relocateToApplicationsAction = relocateToApplications
         self.applyInitialPreferencesAction = applyInitialPreferences
+        self.markCompletedAction = markCompleted
         self.onAccessibilityGranted = onAccessibilityGranted
         self.onLegacyServicesCleared = onLegacyServicesCleared
         self.onFinish = onFinish
@@ -98,6 +115,18 @@ final class OnboardingModel {
         self.loginItemStatus = loginItemManager.status
         self.cliStatus = cliInstaller.status(bundledCLIPath: bundledCLIPath())
         self.legacyAgents = legacyServiceManager.detectInstalledAgents()
+    }
+
+    deinit {
+        pollTimer?.invalidate()
+    }
+
+    func syncInitialPreferencesIfUnmodified(layout: LayoutKind, barEnabled: Bool) {
+        guard !userModifiedPreferences else { return }
+        suppressPreferenceTracking = true
+        selectedLayout = layout
+        enableDesktopBar = barEnabled
+        suppressPreferenceTracking = false
     }
 
     var canAdvanceFromWelcome: Bool {
@@ -118,7 +147,10 @@ final class OnboardingModel {
     func moveToApplications() {
         errorMessage = nil
         do {
-            try relocateToApplicationsAction()
+            try relocateToApplicationsAction { [weak self] failure in
+                self?.statusMessage = nil
+                self?.errorMessage = failure
+            }
             statusMessage = "Moving Vindu.app to /Applications and relaunching…"
         } catch {
             errorMessage = error.localizedDescription
@@ -210,16 +242,28 @@ final class OnboardingModel {
         }
     }
 
+    func selectStep(_ target: Step) {
+        errorMessage = nil
+        if target != .welcome && !canAdvanceFromWelcome {
+            return
+        }
+        step = target
+        if target == .permissions {
+            if !accessibilityGranted {
+                startAccessibilityPolling()
+            }
+        } else {
+            stopAccessibilityPolling()
+        }
+    }
+
     func advanceStep() {
         errorMessage = nil
         switch step {
         case .welcome:
-            step = .permissions
-            if !accessibilityGranted {
-                startAccessibilityPolling()
-            }
+            selectStep(.permissions)
         case .permissions:
-            step = .setup
+            selectStep(.setup)
         case .setup:
             finish()
         }
@@ -231,21 +275,23 @@ final class OnboardingModel {
         case .welcome:
             break
         case .permissions:
-            step = .welcome
+            selectStep(.welcome)
         case .setup:
-            step = .permissions
+            selectStep(.permissions)
         }
     }
 
     func finish() {
         errorMessage = nil
-        let diagnostics = applyInitialPreferencesAction(selectedLayout, enableDesktopBar)
-        if !diagnostics.isEmpty {
-            errorMessage = diagnostics.map(\.message).joined(separator: "; ")
-            return
+        if userModifiedPreferences {
+            let diagnostics = applyInitialPreferencesAction(selectedLayout, enableDesktopBar)
+            if !diagnostics.isEmpty {
+                errorMessage = diagnostics.map(\.message).joined(separator: "; ")
+                return
+            }
         }
         stopAccessibilityPolling()
-        UserDefaults.standard.set(true, forKey: VinduAppIdentity.onboardingCompletedDefaultsKey)
+        markCompletedAction()
         onFinish()
     }
 }

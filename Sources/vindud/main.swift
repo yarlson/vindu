@@ -83,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var signalSources: [DispatchSourceSignal] = []
     private var shuttingDown = false
     private var coordinatorStarted = false
+    private var launching = false
 
     init(configPath: String, usesDefaultConfigPath: Bool) {
         super.init()
@@ -104,13 +105,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let legacyAgents = legacyServiceManager.detectInstalledAgents()
         let bundleLocation = AppBundleLocation.classify(bundlePath: Bundle.main.bundlePath)
 
-        switch coordinator.start() {
+        // Never bind runtime sockets while running from a DMG or App Translocation;
+        // otherwise relaunching the copied /Applications/Vindu.app hits alreadyRunning.
+        if VinduAppIdentity.isRunningFromAppBundle && bundleLocation.needsInstallRelocation {
+            showOnboarding(initialStep: .welcome)
+            return
+        }
+
+        launching = true
+        let startResult = coordinator.start()
+        launching = false
+
+        switch startResult {
         case .running:
             coordinatorStarted = true
             let completed = UserDefaults.standard.bool(forKey: VinduAppIdentity.onboardingCompletedDefaultsKey)
             if VinduAppIdentity.isRunningFromAppBundle
-                && (bundleLocation.needsInstallRelocation
-                    || !legacyAgents.isEmpty
+                && (!legacyAgents.isEmpty
                     || !completed
                     || coordinator.isWaitingForAccessibility) {
                 showOnboarding()
@@ -147,7 +158,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         if VinduAppIdentity.isRunningFromAppBundle {
-            showOnboarding(initialStep: .permissions)
+            if !launching && onboardingModel == nil {
+                showOnboarding(initialStep: .permissions)
+            }
             startBackgroundAccessibilityPolling()
             return
         }
@@ -174,6 +187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func showOnboarding(initialStep: OnboardingModel.Step? = nil) {
+        onboardingModel?.stopAccessibilityPolling()
         let initialLayout = coordinator.activeSnapshot?.layout.kind ?? .dwindle
         let initialBarEnabled = coordinator.activeSnapshot?.ui.bar.enabled ?? false
         let model = OnboardingModel(
@@ -188,7 +202,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.coordinator.accessibilityDidBecomeAvailable()
             },
             onLegacyServicesCleared: { [weak self] in
-                self?.retryCoordinatorStartAfterLegacyCleanup()
+                self?.retryCoordinatorStartAfterLegacyCleanup(remainingAttempts: 15)
             },
             onFinish: { [weak self] in
                 self?.onboardingWindow.close()
@@ -196,23 +210,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         )
         if let initialStep {
-            model.step = initialStep
+            model.selectStep(initialStep)
         } else if !model.canAdvanceFromWelcome {
-            model.step = .welcome
+            model.selectStep(.welcome)
         } else if !model.accessibilityGranted {
-            model.step = .permissions
+            model.selectStep(.permissions)
         }
         onboardingModel = model
-        onboardingWindow.show(model: model)
+        onboardingWindow.show(model: model) { [weak self] in
+            guard let self else { return }
+            self.onboardingModel = nil
+            if !self.coordinatorStarted && !self.shuttingDown {
+                NSApp.terminate(nil)
+            }
+        }
     }
 
-    private func retryCoordinatorStartAfterLegacyCleanup() {
+    private func retryCoordinatorStartAfterLegacyCleanup(remainingAttempts: Int) {
         guard !coordinatorStarted else { return }
-        // Give launchd a brief moment to release the legacy daemon's socket.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-            guard let self, !self.coordinatorStarted else { return }
-            if case .running = self.coordinator.start() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            guard let self, !self.coordinatorStarted, !self.shuttingDown else { return }
+            self.launching = true
+            let result = self.coordinator.start()
+            self.launching = false
+            if case .running = result {
                 self.coordinatorStarted = true
+                if let active = self.coordinator.activeSnapshot {
+                    self.onboardingModel?.syncInitialPreferencesIfUnmodified(
+                        layout: active.layout.kind,
+                        barEnabled: active.ui.bar.enabled
+                    )
+                }
+                return
+            }
+            if remainingAttempts > 1 {
+                self.retryCoordinatorStartAfterLegacyCleanup(remainingAttempts: remainingAttempts - 1)
+            } else {
+                self.onboardingModel?.errorMessage = "Could not start Vindu after removing legacy services. Quit any running vindud process and retry."
             }
         }
     }

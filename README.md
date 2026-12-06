@@ -321,15 +321,18 @@ schema.
 - `vinductl config check` validates the file without contacting the daemon.
 - A window that does not tile may be a dialog or utility panel. `alt + v`
   changes the focused window between floating and tiled.
-- If binds stop after a rebuild, re-enable `vindud` under Accessibility. macOS
-  ties the grant to the binary identity.
-- To restore defaults, remove `~/.config/vindu/vindu.toml` while no legacy
-  `vindu.conf` remains, then restart Vindu.
-- Stop the service with `brew services stop vindu`.
+- If binds stop after a local unsigned rebuild, re-enable `Vindu` under
+  System Settings → Privacy & Security → Accessibility. Signed releases keep
+  the grant across upgrades.
+- To restore defaults, click **Reset to Defaults** in Settings → General, or
+  remove `~/.config/vindu/vindu.toml` while no legacy `vindu.conf` remains and
+  relaunch Vindu.
+- Quit Vindu from the menu bar item (or `alt + shift + m`). Disable Start at
+  Login in Settings → General.
 
 To report a bug, open a [GitHub issue](https://github.com/yarlson/vindu/issues).
-Include your macOS version, the `vinductl --version` output, and the relevant
-lines from `~/Library/Logs/vindu/vindud.log`.
+Include your macOS version, the `vinductl --version` output, and stderr output
+from running `/Applications/Vindu.app/Contents/MacOS/Vindu` in Terminal.
 
 ## Development
 
@@ -338,31 +341,33 @@ git clone https://github.com/yarlson/vindu
 cd vindu
 make build
 make test
-make install
-vindud --install-service
-vindud --config ./vindu.toml --install-service
-vindud --uninstall-service
+make app
+make dmg
 ```
 
-The default service does not store a config argument, so it keeps the standard
-native selection rules. A service installed with an explicit `--config` keeps
-that resolved path. Reinstall an existing service after upgrading from a build
-that stored the old default path.
+`make app` assembles and signs `.build/Vindu.app` (including `vinductl` and
+compiled app icons). `make dmg` builds a styled `.build/Vindu.dmg` via
+`dmgbuild`. Pass `SIGN_IDENTITY="Developer ID Application: ..."` to sign locally
+with your Apple Developer identity.
 
-`VinduCore` owns the strict compiler, immutable configuration types, actions,
-layouts, workspace registry, rule matching, and public IPC models.
-`VinduDaemonSupport` owns testable file, socket, watcher, plugin, weather, and
-LaunchAgent boundaries. `vindud` owns AppKit, Accessibility, input, monitor, and
-runtime orchestration. `VinduBorderEngine` contains all private WindowServer
-calls and disables only the border when that boundary fails.
+`VinduCore` owns the strict compiler, canonical TOML serializer, immutable
+configuration types, actions, layouts, workspace registry, rule matching, and
+public IPC models. `VinduDaemonSupport` owns testable file, socket, watcher,
+plugin, weather, bundle-location, legacy LaunchAgent, and CLI symlink
+boundaries. `vindud` (packaged as `Vindu.app`) owns AppKit/SwiftUI, Onboarding,
+Settings, Accessibility, input, monitor, and runtime orchestration.
+`VinduBorderEngine` contains all private WindowServer calls and disables only
+the border when that boundary fails.
 
 [`docs/context/`](docs/context/context-map.md) describes the architecture,
 invariants, and release pipeline. [`AGENTS.md`](AGENTS.md) lists the repository
 rules for contributors and coding agents.
 
 > [!WARNING]
-> Do not run a Homebrew service and a development service at the same time. Two
-> window managers will fight over the same windows.
+> Do not run two Vindu instances at the same time (for example, an installed
+> `/Applications/Vindu.app` and a local development build). The command socket
+> enforces single-instance ownership, and Onboarding automatically detects and
+> retires older CLI/Homebrew LaunchAgents.
 
 Live Accessibility, AppKit, notch, and private border behavior still require a
 real logged-in macOS session. The repository tests do not simulate those

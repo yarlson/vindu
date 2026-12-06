@@ -96,8 +96,12 @@ struct AppEnvironmentTests {
         #expect(installer.status(bundledCLIPath: bundledCLI.path)
                 == .installed(linkPath: linkPath, targetPath: bundledCLI.path))
 
-        // Uninstalling removes only the symlink.
-        try installer.uninstall()
+        // Uninstalling removes only symlinks pointing to our bundled CLI.
+        try installer.uninstall(expectedTarget: otherTarget.path)
+        #expect(installer.status(bundledCLIPath: bundledCLI.path)
+                == .installed(linkPath: linkPath, targetPath: bundledCLI.path))
+
+        try installer.uninstall(expectedTarget: bundledCLI.path)
         #expect(installer.status(bundledCLIPath: bundledCLI.path) == .notInstalled(linkPath: linkPath))
 
         // Regular files must never be overwritten or deleted.
@@ -107,7 +111,7 @@ struct AppEnvironmentTests {
         #expect(throws: CLISymlinkError.occupiedByRegularFile(linkPath)) {
             try installer.install(bundledCLIPath: bundledCLI.path)
         }
-        try installer.uninstall()
+        try installer.uninstall(expectedTarget: bundledCLI.path)
         #expect(FileManager.default.fileExists(atPath: linkPath))
     }
 }

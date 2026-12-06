@@ -34,7 +34,7 @@ public enum NativeConfigurationLoadError: Error, Equatable, CustomStringConverti
         case .readFailed(let path, let reason):
             return "cannot read configuration \(path): \(reason)"
         case .writeFailed(let path, let reason):
-            return "cannot write default configuration \(path): \(reason)"
+            return "cannot write configuration \(path): \(reason)"
         case .invalid(let path, let failure):
             return "invalid configuration \(path): \(failure.diagnostics.map(\.description).joined(separator: "; "))"
         }
@@ -90,14 +90,25 @@ public struct NativeConfigurationFileLoader {
 
     /// Serializes a candidate snapshot, re-compiles it through the strict
     /// compiler to guarantee schema validity, and atomically writes it to disk.
+    /// Preserves symlinked config files by writing through to the resolved target.
     public func save(_ snapshot: ConfigurationSnapshot, to path: String) throws -> ConfigurationSnapshot {
+        if let target = try? fileManager.destinationOfSymbolicLink(atPath: path),
+           !fileManager.fileExists(atPath: path) {
+            throw NativeConfigurationLoadError.danglingSymlink(path: path, target: target)
+        }
         let serialized = ConfigurationSerializer.serialize(snapshot)
         let data = Data(serialized.utf8)
         let validated = try compile(data, path: path)
+        let destinationURL: URL
+        if (try? fileManager.destinationOfSymbolicLink(atPath: path)) != nil {
+            destinationURL = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        } else {
+            destinationURL = URL(fileURLWithPath: path)
+        }
         do {
-            let directory = (path as NSString).deletingLastPathComponent
+            let directory = destinationURL.deletingLastPathComponent().path
             try fileManager.createDirectory(atPath: directory, withIntermediateDirectories: true)
-            try data.write(to: URL(fileURLWithPath: path), options: .atomic)
+            try data.write(to: destinationURL, options: .atomic)
         } catch {
             throw NativeConfigurationLoadError.writeFailed(path: path,
                                                            reason: error.localizedDescription)

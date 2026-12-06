@@ -82,4 +82,41 @@ struct ConfigurationSaveTests {
         #expect(controller.activeSnapshot == initialSnapshot)
         #expect(try String(contentsOfFile: configPath, encoding: .utf8) == initialText)
     }
+
+    @Test func savingThroughSymlinkPreservesLinkAndUpdatesTarget() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let targetPath = root.appendingPathComponent("dotfiles/vindu.toml").path
+        let linkPath = root.appendingPathComponent("config/vindu.toml").path
+        try FileManager.default.createDirectory(atPath: (targetPath as NSString).deletingLastPathComponent,
+                                                withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: (linkPath as NSString).deletingLastPathComponent,
+                                                withIntermediateDirectories: true)
+        try Data("schema = 1\n".utf8).write(to: URL(fileURLWithPath: targetPath))
+        try FileManager.default.createSymbolicLink(atPath: linkPath, withDestinationPath: targetPath)
+
+        let controller = ConfigurationController(path: linkPath)
+        _ = controller.loadExplicit()
+        let base = try #require(controller.activeSnapshot)
+        let updated = ConfigurationSnapshot(
+            schema: 1,
+            layout: LayoutConfiguration(kind: .master,
+                                        innerGap: 9,
+                                        outerGap: 14,
+                                        dwindle: base.layout.dwindle,
+                                        master: base.layout.master),
+            focus: base.focus,
+            workspaces: base.workspaces,
+            ui: base.ui,
+            keyboard: base.keyboard,
+            startup: base.startup,
+            windows: base.windows
+        )
+
+        #expect(controller.save(updated) == .activated(updated))
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: linkPath)) == targetPath)
+        let targetContents = try String(contentsOfFile: targetPath, encoding: .utf8)
+        #expect(targetContents.contains("kind = \"master\""))
+    }
 }

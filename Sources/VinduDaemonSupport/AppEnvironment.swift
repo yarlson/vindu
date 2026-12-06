@@ -172,7 +172,10 @@ public struct CLISymlinkInstaller {
     public static func defaultLinkPath(fileManager: FileManager = .default,
                                        homeDirectory: String = NSHomeDirectory()) -> String {
         for directory in ["/opt/homebrew/bin", "/usr/local/bin"] {
-            if fileManager.isWritableFile(atPath: directory) {
+            var isDirectory: ObjCBool = false
+            if fileManager.fileExists(atPath: directory, isDirectory: &isDirectory),
+               isDirectory.boolValue,
+               fileManager.isWritableFile(atPath: directory) {
                 return (directory as NSString).appendingPathComponent("vinductl")
             }
         }
@@ -217,39 +220,43 @@ public struct CLISymlinkInstaller {
             throw CLISymlinkError.bundledCLIMissing(bundledCLIPath)
         }
         let normalizedTarget = (bundledCLIPath as NSString).standardizingPath
-        switch status(bundledCLIPath: normalizedTarget) {
+        let directory = (linkPath as NSString).deletingLastPathComponent
+        let currentStatus = status(bundledCLIPath: normalizedTarget)
+        switch currentStatus {
         case .installed(let path, _):
             return path
         case .occupiedByRegularFile(let path):
             throw CLISymlinkError.occupiedByRegularFile(path)
-        case .pointsElsewhere(let path, _):
-            do {
-                try fileManager.removeItem(atPath: path)
-            } catch {
-                throw CLISymlinkError.filesystemFailed(error.localizedDescription)
-            }
-        case .notInstalled:
+        case .pointsElsewhere, .notInstalled:
             break
         case .bundledCLIUnavailable:
             throw CLISymlinkError.bundledCLIMissing(normalizedTarget)
         }
 
-        let directory = (linkPath as NSString).deletingLastPathComponent
         do {
             try fileManager.createDirectory(atPath: directory, withIntermediateDirectories: true)
-            try fileManager.createSymbolicLink(atPath: linkPath, withDestinationPath: normalizedTarget)
+            let tempLink = (directory as NSString)
+                .appendingPathComponent(".vinductl.tmp.\(UUID().uuidString)")
+            try fileManager.createSymbolicLink(atPath: tempLink, withDestinationPath: normalizedTarget)
+            if Darwin.rename(tempLink, linkPath) != 0 {
+                let reason = String(cString: strerror(errno))
+                try? fileManager.removeItem(atPath: tempLink)
+                throw CLISymlinkError.filesystemFailed(reason)
+            }
+        } catch let error as CLISymlinkError {
+            throw error
         } catch {
             throw CLISymlinkError.filesystemFailed(error.localizedDescription)
         }
         return linkPath
     }
 
-    public func uninstall() throws {
-        guard (try? fileManager.destinationOfSymbolicLink(atPath: linkPath)) != nil else {
+    public func uninstall(expectedTarget: String) throws {
+        guard case .installed(let path, _) = status(bundledCLIPath: expectedTarget) else {
             return
         }
         do {
-            try fileManager.removeItem(atPath: linkPath)
+            try fileManager.removeItem(atPath: path)
         } catch {
             throw CLISymlinkError.filesystemFailed(error.localizedDescription)
         }

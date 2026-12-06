@@ -163,4 +163,29 @@ struct ConfigurationSerializerTests {
         let escaped = ConfigurationSerializer.tomlString("a\"b\\c\nd\te\u{07}")
         #expect(escaped == "\"a\\\"b\\\\c\\nd\\te\\u0007\"")
     }
+
+    @Test func nonFiniteValuesSerializeAsTOMLTokensAndFailValidation() throws {
+        let base = try compile("schema = 1\n")
+        let broken = ConfigurationSnapshot(
+            schema: 1,
+            layout: LayoutConfiguration(kind: .dwindle,
+                                        innerGap: .nan,
+                                        outerGap: .infinity,
+                                        dwindle: base.layout.dwindle,
+                                        master: base.layout.master),
+            focus: base.focus,
+            workspaces: base.workspaces,
+            ui: base.ui,
+            keyboard: base.keyboard,
+            startup: base.startup,
+            windows: base.windows
+        )
+
+        let toml = ConfigurationSerializer.serialize(broken)
+        #expect(toml.contains("inner_gap = nan"))
+        #expect(toml.contains("outer_gap = inf"))
+        if case .success = compiler.compile(Data(toml.utf8)) {
+            Issue.record("expected non-finite serialized config to fail compilation")
+        }
+    }
 }

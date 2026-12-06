@@ -125,7 +125,7 @@ public final class ConfigurationController {
         case .readFailed(let file, let reason):
             return [LocatedConfigDiagnostic(file: file, message: "cannot read configuration: \(reason)")]
         case .writeFailed(let file, let reason):
-            return [LocatedConfigDiagnostic(file: file, message: "cannot write default configuration: \(reason)")]
+            return [LocatedConfigDiagnostic(file: file, message: "cannot write configuration: \(reason)")]
         }
     }
 }

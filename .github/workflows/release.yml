@@ -81,6 +81,13 @@ jobs:
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           persist-credentials: false
 
+      - name: Install dmgbuild toolchain
+        run: |
+          set -euo pipefail
+          python3 -m venv "${RUNNER_TEMP}/dmgbuild-venv"
+          "${RUNNER_TEMP}/dmgbuild-venv/bin/pip" install --quiet \
+            --only-binary=:all: --require-hashes -r packaging/dmg/requirements.txt
+
       - name: Import Developer ID signing certificate
         env:
           APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
@@ -88,25 +95,33 @@ jobs:
           APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
         run: |
           set -euo pipefail
+          umask 077
           KEYCHAIN_PATH="${RUNNER_TEMP}/vindu-signing.keychain-db"
           KEYCHAIN_PASS="$(uuidgen)"
           CERT_PATH="${RUNNER_TEMP}/developer-id.p12"
           ASC_KEY_PATH="${RUNNER_TEMP}/AuthKey.p8"
+          trap 'rm -f "$CERT_PATH"' EXIT
+
+          echo "KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+          echo "ASC_KEY_PATH=$ASC_KEY_PATH" >> "$GITHUB_ENV"
 
           printf '%s' "$APPLE_CERTIFICATE_BASE64" | base64 --decode > "$CERT_PATH"
           printf '%s' "$APPLE_API_KEY_BASE64" | base64 --decode > "$ASC_KEY_PATH"
-          chmod 600 "$CERT_PATH" "$ASC_KEY_PATH"
 
           security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
           security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
           security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
           security import "$CERT_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-          security list-keychain -d user -s "$KEYCHAIN_PATH" $(security list-keychain -d user | tr -d '"')
 
-          echo "KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
-          echo "ASC_KEY_PATH=$ASC_KEY_PATH" >> "$GITHUB_ENV"
-          rm -f "$CERT_PATH"
+          EXISTING_KEYCHAINS=()
+          while IFS= read -r kc; do
+            kc="${kc#"${kc%%[![:space:]]*}"}"
+            kc="${kc%\"}"
+            kc="${kc#\"}"
+            [[ -n "$kc" ]] && EXISTING_KEYCHAINS+=("$kc")
+          done < <(security list-keychain -d user)
+          security list-keychain -d user -s "$KEYCHAIN_PATH" "${EXISTING_KEYCHAINS[@]}"
 
       # Per-triple builds + lipo: works with any Swift toolchain, unlike
       # `swift build --arch a --arch b`, which requires Xcode's xcbuild.
@@ -144,7 +159,7 @@ jobs:
           test "$VINDUD_VERSION" = "vindu $VERSION"
           test "$VINDUCTL_VERSION" = "vinductl $VERSION"
 
-      - name: Build, sign, notarize, and staple styled DMG
+      - name: Notarize Vindu.app, build, sign, and notarize styled DMG
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
@@ -152,8 +167,12 @@ jobs:
         run: |
           set -euo pipefail
           ARTIFACT="Vindu-${GITHUB_REF_NAME}-macos-universal.dmg"
-          python3 -m venv "${RUNNER_TEMP}/dmgbuild-venv"
-          "${RUNNER_TEMP}/dmgbuild-venv/bin/pip" install --quiet "dmgbuild==1.6.5"
+
+          ./scripts/notarize.sh \
+            --app dist/Vindu.app \
+            --key "$ASC_KEY_PATH" \
+            --key-id "$APPLE_API_KEY_ID" \
+            --issuer "$APPLE_API_ISSUER_ID"
 
           ./scripts/build-dmg.sh \
             --app dist/Vindu.app \
@@ -188,9 +207,10 @@ jobs:
 
           python3 - <<'PY'
           import json, pathlib
+          source = json.loads(pathlib.Path("packaging/tap_migrations.json").read_text())
           migrations = pathlib.Path("tap/tap_migrations.json")
           data = json.loads(migrations.read_text()) if migrations.exists() else {}
-          data["vindu"] = "yarlson/tap"
+          data.update(source)
           migrations.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
           PY
 
@@ -278,7 +298,8 @@ jobs:
         run: |
           set -euo pipefail
           cd tap
-          git add -A Formula/vindu.rb Casks/vindu.rb tap_migrations.json
+          git add -A -- Casks/vindu.rb tap_migrations.json
+          git rm -f --ignore-unmatch Formula/vindu.rb
           if git diff --cached --quiet; then
             echo "Homebrew tap already matches $GITHUB_REF_NAME"
             exit 0
@@ -302,7 +323,5 @@ jobs:
       - name: Clean up ephemeral signing material
         if: always()
         run: |
-          if [[ -n "${KEYCHAIN_PATH:-}" ]]; then
-            security delete-keychain "$KEYCHAIN_PATH" >/dev/null 2>&1 || true
-          fi
-          rm -f "${ASC_KEY_PATH:-}" "${RUNNER_TEMP}/developer-id.p12"
+          security delete-keychain "${KEYCHAIN_PATH:-${RUNNER_TEMP}/vindu-signing.keychain-db}" >/dev/null 2>&1 || true
+          rm -f "${ASC_KEY_PATH:-${RUNNER_TEMP}/AuthKey.p8}" "${RUNNER_TEMP}/developer-id.p12"

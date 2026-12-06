@@ -109,4 +109,39 @@ struct SettingsModelTests {
             #expect(host.view.fittingSize.height > 0)
         }
     }
+
+    @Test func configurationOnlyModeLocksRegularSavesAndHandlesNonRGBColors() throws {
+        var saveCount = 0
+        let brokenStatus = ConfigStatus(
+            path: "/tmp/vindu.toml",
+            daemonState: .configurationOnly,
+            activeSchema: nil,
+            latestAttemptSucceeded: false,
+            rejectedDiagnostics: [LocatedConfigDiagnostic(file: "/tmp/vindu.toml", message: "invalid TOML")],
+            runtimeWarnings: []
+        )
+        let model = SettingsModel(
+            snapshot: try makeSnapshot(),
+            configPath: "/tmp/vindu.toml",
+            status: brokenStatus,
+            loginItemManager: SettingsStubLoginItem(),
+            legacyServiceManager: LegacyServiceManager(homeDirectory: "/nonexistent-vindu-home") { _, _ in 0 },
+            bundledCLIPath: { nil },
+            checkAccessibility: { true },
+            saveHandler: { candidate in
+                saveCount += 1
+                return .activated(candidate)
+            }
+        )
+
+        #expect(model.isReadOnlyConfigurationOnly)
+        model.setBackAndForth(false)
+        #expect(saveCount == 0)
+        #expect(model.errorMessage != nil)
+
+        // Pattern NSColor has no RGB components; conversion must not throw.
+        let pattern = NSColor(patternImage: NSImage(size: NSSize(width: 2, height: 2)))
+        let converted = ConfigurationColor(nsColor: pattern)
+        #expect(converted.red >= 0 && converted.red <= 1)
+    }
 }

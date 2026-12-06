@@ -57,7 +57,7 @@ app: release
 
 dmg: app
 	@if [ ! -x "$(DMGBUILD_VENV)/bin/dmgbuild" ] && ! command -v dmgbuild >/dev/null 2>&1; then \
-		python3 -m venv "$(DMGBUILD_VENV)" && "$(DMGBUILD_VENV)/bin/pip" install --quiet "dmgbuild==1.6.5"; \
+		python3 -m venv "$(DMGBUILD_VENV)" && "$(DMGBUILD_VENV)/bin/pip" install --quiet --only-binary=:all: --require-hashes -r packaging/dmg/requirements.txt; \
 	fi
 	./scripts/build-dmg.sh \
 		--app "$(APP_BUNDLE)" \

@@ -16,7 +16,31 @@ struct SettingsView: View {
             .navigationSplitViewColumnWidth(min: 180, ideal: 205, max: 230)
         } detail: {
             VStack(spacing: 0) {
-                if let error = model.errorMessage {
+                if model.isReadOnlyConfigurationOnly {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.octagon.fill")
+                            Text("Configuration file could not be loaded — Settings edits are locked to protect vindu.toml.")
+                                .font(.callout.weight(.semibold))
+                            Spacer()
+                            Button("Open Config File") { model.openConfigFile() }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            Button("Reset to Defaults", role: .destructive) { model.resetToDefaults() }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                        }
+                        ForEach(Array(model.status.rejectedDiagnostics.prefix(3).enumerated()), id: \.offset) { _, diag in
+                            Text(diag.message)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .foregroundStyle(.red)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(Color.red.opacity(0.12))
+                } else if let error = model.errorMessage {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
                         Text(error).font(.callout)
@@ -46,14 +70,19 @@ struct SettingsView: View {
                     switch model.selection {
                     case .bar:
                         BarSettingsView(model: model)
+                            .disabled(model.isReadOnlyConfigurationOnly)
                     case .layout:
                         LayoutSettingsView(model: model)
+                            .disabled(model.isReadOnlyConfigurationOnly)
                     case .workspaces:
                         WorkspacesSettingsView(model: model)
+                            .disabled(model.isReadOnlyConfigurationOnly)
                     case .rules:
                         RulesSettingsView(model: model)
+                            .disabled(model.isReadOnlyConfigurationOnly)
                     case .shortcuts:
                         ShortcutsSettingsView(model: model)
+                            .disabled(model.isReadOnlyConfigurationOnly)
                     case .general:
                         GeneralSettingsView(model: model)
                     }
@@ -247,6 +276,7 @@ struct LayoutSettingsView: View {
                                 set: { next in
                                     model.updateFocusBorder { current in
                                         var colors = current.activeColors
+                                        guard colors.indices.contains(1) else { return current }
                                         colors[1] = ConfigurationColor(nsColor: NSColor(next))
                                         return FocusBorderConfiguration(width: current.width,
                                                                         fallbackCornerRadius: current.fallbackCornerRadius,
@@ -262,11 +292,17 @@ struct LayoutSettingsView: View {
                                 get: { modeColor.swiftUIColor },
                                 set: { next in
                                     model.updateFocusBorder { current in
-                                        FocusBorderConfiguration(width: current.width,
-                                                                 fallbackCornerRadius: current.fallbackCornerRadius,
-                                                                 activeColors: current.activeColors,
-                                                                 activeAngle: current.activeAngle,
-                                                                 modeColors: [ConfigurationColor(nsColor: NSColor(next))])
+                                        var colors = current.modeColors
+                                        if colors.isEmpty {
+                                            colors = [ConfigurationColor(nsColor: NSColor(next))]
+                                        } else {
+                                            colors[0] = ConfigurationColor(nsColor: NSColor(next))
+                                        }
+                                        return FocusBorderConfiguration(width: current.width,
+                                                                        fallbackCornerRadius: current.fallbackCornerRadius,
+                                                                        activeColors: current.activeColors,
+                                                                        activeAngle: current.activeAngle,
+                                                                        modeColors: colors)
                                     }
                                 }
                             ), supportsOpacity: true)
@@ -391,7 +427,7 @@ struct WorkspacesSettingsView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 34)
             } else {
-                HStack(spacing: 6) {
+                FlowWrap(spacing: 6) {
                     ForEach(assigned, id: \.id) { assignment in
                         HStack(spacing: 4) {
                             Text("\(assignment.id)")
@@ -469,28 +505,29 @@ struct RulesSettingsView: View {
                     description: Text("Add rules to float System Settings, pin Picture-in-Picture, or assign apps to workspaces.")
                 )
             } else {
+                let rows = indexedRuleRows(model.snapshot.windows.rules)
                 List {
-                    ForEach(Array(model.snapshot.windows.rules.enumerated()), id: \.offset) { index, rule in
+                    ForEach(rows) { row in
                         HStack(spacing: 12) {
                             Image(systemName: "line.3.horizontal")
                                 .foregroundStyle(.tertiary)
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(ruleMatcherTitle(rule.match))
+                                Text(ruleMatcherTitle(row.rule.match))
                                     .font(.headline)
                                 HStack(spacing: 6) {
-                                    if rule.floating == true { badge("Floating") }
-                                    if rule.floating == false { badge("Tiled") }
-                                    if rule.centered == true { badge("Centered") }
-                                    if rule.pinned == true { badge("Pinned") }
-                                    if rule.fullscreen == true { badge("Fullscreen") }
-                                    if let ws = rule.workspace { badge("WS \(ws.text)") }
-                                    if let mon = rule.monitor { badge("Display \(mon.configText)") }
+                                    if row.rule.floating == true { badge("Floating") }
+                                    if row.rule.floating == false { badge("Tiled") }
+                                    if row.rule.centered == true { badge("Centered") }
+                                    if row.rule.pinned == true { badge("Pinned") }
+                                    if row.rule.fullscreen == true { badge("Fullscreen") }
+                                    if let ws = row.rule.workspace { badge("WS \(ws.text)") }
+                                    if let mon = row.rule.monitor { badge("Display \(mon.configText)") }
                                 }
                             }
                             Spacer()
                             Button(role: .destructive) {
                                 withAnimation(VinduMotion.snappy) {
-                                    model.removeWindowRule(at: index)
+                                    model.removeWindowRule(at: row.index)
                                 }
                             } label: {
                                 Image(systemName: "trash")
@@ -513,6 +550,22 @@ struct RulesSettingsView: View {
         }
     }
 
+    private struct RuleRow: Identifiable {
+        let id: String
+        let index: Int
+        let rule: NativeWindowRule
+    }
+
+    private func indexedRuleRows(_ rules: [NativeWindowRule]) -> [RuleRow] {
+        var counts: [String: Int] = [:]
+        return rules.enumerated().map { index, rule in
+            let key = "\(rule.match.bundleID ?? "")|\(rule.match.appName ?? "")|\(rule.match.title ?? "")"
+            let occurrence = counts[key, default: 0]
+            counts[key] = occurrence + 1
+            return RuleRow(id: "\(key)#\(occurrence)", index: index, rule: rule)
+        }
+    }
+
     private func ruleMatcherTitle(_ match: NativeWindowMatcher) -> String {
         [
             match.bundleID.map { "Bundle: \($0)" },
@@ -532,7 +585,7 @@ struct RulesSettingsView: View {
 
 private struct AddRuleSheet: View {
     let runningApps: [RunningAppSummary]
-    let onSave: (NativeWindowRule) -> Void
+    let onSave: (NativeWindowRule) -> Bool
 
     @Environment(\.dismiss) private var dismiss
     @State private var bundleID = ""
@@ -541,6 +594,7 @@ private struct AddRuleSheet: View {
     @State private var floating = true
     @State private var centered = false
     @State private var pinned = false
+    @State private var validationError: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -568,10 +622,25 @@ private struct AddRuleSheet: View {
             }
             .formStyle(.grouped)
 
+            if let validationError {
+                Label(validationError, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }
                 Button("Add Rule") {
+                    validationError = nil
+                    if !appName.isEmpty, (try? NSRegularExpression(pattern: appName)) == nil {
+                        validationError = "App Name is not a valid regular expression."
+                        return
+                    }
+                    if !title.isEmpty, (try? NSRegularExpression(pattern: title)) == nil {
+                        validationError = "Title is not a valid regular expression."
+                        return
+                    }
                     let rule = NativeWindowRule(
                         match: NativeWindowMatcher(
                             bundleID: bundleID.isEmpty ? nil : bundleID,
@@ -582,8 +651,11 @@ private struct AddRuleSheet: View {
                         centered: centered ? true : nil,
                         pinned: pinned ? true : nil
                     )
-                    onSave(rule)
-                    dismiss()
+                    if onSave(rule) {
+                        dismiss()
+                    } else {
+                        validationError = "Could not save window rule."
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(bundleID.isEmpty && appName.isEmpty && title.isEmpty)
@@ -815,6 +887,7 @@ struct GeneralSettingsView: View {
 final class SettingsWindowController {
     private let presentation: WindowPresentationController
     private var window: NSWindow?
+    private weak var hostedModel: SettingsModel?
 
     init(presentation: WindowPresentationController) {
         self.presentation = presentation
@@ -822,7 +895,10 @@ final class SettingsWindowController {
 
     func show(model: SettingsModel) {
         if let existing = window {
-            existing.contentViewController = NSHostingController(rootView: SettingsView(model: model))
+            if hostedModel !== model {
+                existing.contentViewController = NSHostingController(rootView: SettingsView(model: model))
+                hostedModel = model
+            }
             presentation.present(existing)
             return
         }
@@ -834,6 +910,7 @@ final class SettingsWindowController {
         window.isReleasedWhenClosed = false
         window.center()
         self.window = window
+        self.hostedModel = model
         presentation.present(window)
     }
 }

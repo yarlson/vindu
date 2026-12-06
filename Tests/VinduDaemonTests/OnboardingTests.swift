@@ -46,16 +46,22 @@ struct OnboardingTests {
             cliInstaller: CLISymlinkInstaller(linkPath: home.appendingPathComponent("bin/vinductl").path),
             bundledCLIPath: { nil },
             checkAccessibility: { false },
+            markCompleted: {},
             onLegacyServicesCleared: { clearedCount += 1 }
         )
 
         #expect(model.legacyAgents.map(\.label) == ["homebrew.mxcl.vindu"])
         #expect(!model.canAdvanceFromWelcome)
+        model.selectStep(.permissions)
+        #expect(model.step == .welcome)
 
         model.removeLegacyServices()
         #expect(model.legacyAgents.isEmpty)
         #expect(model.canAdvanceFromWelcome)
         #expect(clearedCount == 1)
+        model.selectStep(.permissions)
+        #expect(model.step == .permissions)
+        model.stopAccessibilityPolling()
     }
 
     @Test func accessibilityGrantUpdatesStateAndNotifiesDelegate() {
@@ -68,6 +74,7 @@ struct OnboardingTests {
             loginItemManager: StubLoginItemManager(),
             bundledCLIPath: { nil },
             checkAccessibility: { trusted },
+            markCompleted: {},
             onAccessibilityGranted: { grantedCount += 1 }
         )
 
@@ -87,6 +94,7 @@ struct OnboardingTests {
         var finished = false
         let login = StubLoginItemManager()
 
+        var markedCompleted = false
         let model = OnboardingModel(
             bundleLocation: .applications,
             legacyServiceManager: LegacyServiceManager(homeDirectory: "/nonexistent-vindu-home") { _, _ in 0 },
@@ -98,16 +106,24 @@ struct OnboardingTests {
                 appliedBar = bar
                 return []
             },
+            markCompleted: { markedCompleted = true },
             onFinish: { finished = true }
         )
 
-        model.selectedLayout = .master
+        // Sync before user edits updates preferences without flagging user modification.
+        model.syncInitialPreferencesIfUnmodified(layout: .master, barEnabled: false)
+        #expect(model.selectedLayout == .master)
+
         model.enableDesktopBar = true
+        model.syncInitialPreferencesIfUnmodified(layout: .dwindle, barEnabled: false)
+        #expect(model.selectedLayout == .master)
+        #expect(model.enableDesktopBar == true)
+
         model.setLoginItemEnabled(true)
         #expect(login.status == .enabled)
 
         for step in OnboardingModel.Step.allCases {
-            model.step = step
+            model.selectStep(step)
             let host = NSHostingController(rootView: OnboardingView(model: model))
             #expect(host.view.fittingSize.width > 0)
             #expect(host.view.fittingSize.height > 0)
@@ -116,6 +132,7 @@ struct OnboardingTests {
         model.finish()
         #expect(appliedLayout == .master)
         #expect(appliedBar == true)
+        #expect(markedCompleted)
         #expect(finished)
     }
 }

@@ -107,9 +107,10 @@ struct OnboardingView: View {
             HStack(spacing: 6) {
                 ForEach(OnboardingModel.Step.allCases) { item in
                     let active = item == model.step
+                    let locked = item != .welcome && !model.canAdvanceFromWelcome
                     Button {
                         withAnimation(VinduMotion.snappy) {
-                            model.step = item
+                            model.selectStep(item)
                         }
                     } label: {
                         HStack(spacing: 5) {
@@ -121,6 +122,7 @@ struct OnboardingView: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .foregroundStyle(active ? .primary : .secondary)
+                        .opacity(locked ? 0.45 : 1)
                         .background {
                             if active {
                                 Capsule()
@@ -130,6 +132,7 @@ struct OnboardingView: View {
                         }
                     }
                     .buttonStyle(.plain)
+                    .disabled(locked)
                 }
             }
             .padding(4)
@@ -469,11 +472,17 @@ final class OnboardingWindowController {
         self.presentation = presentation
     }
 
-    func show(model: OnboardingModel) {
+    func show(model: OnboardingModel, onClose: @escaping () -> Void = {}) {
+        self.model?.stopAccessibilityPolling()
         self.model = model
+        let handleClose: () -> Void = { [weak self] in
+            self?.model?.stopAccessibilityPolling()
+            self?.model = nil
+            onClose()
+        }
         if let existing = window {
             existing.contentViewController = NSHostingController(rootView: OnboardingView(model: model))
-            presentation.present(existing)
+            presentation.present(existing, onClose: handleClose)
             return
         }
 
@@ -486,7 +495,7 @@ final class OnboardingWindowController {
         window.isReleasedWhenClosed = false
         window.center()
         self.window = window
-        presentation.present(window)
+        presentation.present(window, onClose: handleClose)
     }
 
     func close() {

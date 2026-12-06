@@ -37,13 +37,69 @@ extension ConfigurationColor {
     }
 
     init(nsColor: NSColor) {
-        let srgb = nsColor.usingColorSpace(.sRGB) ?? nsColor
-        self.init(
-            red: Double(srgb.redComponent),
-            green: Double(srgb.greenComponent),
-            blue: Double(srgb.blueComponent),
-            alpha: Double(srgb.alphaComponent)
-        )
+        if let srgb = nsColor.usingColorSpace(.sRGB) {
+            self.init(
+                red: Double(srgb.redComponent),
+                green: Double(srgb.greenComponent),
+                blue: Double(srgb.blueComponent),
+                alpha: Double(srgb.alphaComponent)
+            )
+            return
+        }
+        if let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB),
+           let converted = nsColor.cgColor.converted(to: srgbSpace, intent: .defaultIntent, options: nil),
+           let components = converted.components,
+           components.count >= 3 {
+            let alpha = components.count >= 4 ? components[3] : converted.alpha
+            self.init(
+                red: Double(components[0]),
+                green: Double(components[1]),
+                blue: Double(components[2]),
+                alpha: Double(alpha)
+            )
+            return
+        }
+        self.init(red: 0, green: 0, blue: 0, alpha: 1)
+    }
+}
+
+/// Wrapping horizontal layout shared by Bar Settings and Workspaces Settings.
+struct FlowWrap: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .greatestFiniteMagnitude
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0 && x + size.width > maxWidth {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return CGSize(width: proposal.width ?? x, height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
     }
 }
 

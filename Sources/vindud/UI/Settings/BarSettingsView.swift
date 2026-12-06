@@ -157,8 +157,10 @@ struct BarSettingsView: View {
                                 var handled = false
                                 withAnimation(VinduMotion.snappy) {
                                     for token in dropped {
-                                        if let dragged = token.item, dragged != item {
-                                            model.moveBarItem(dragged, to: zone, before: item)
+                                        if let dragged = token.item {
+                                            if dragged != item {
+                                                model.moveBarItem(dragged, to: zone, before: item)
+                                            }
                                             handled = true
                                         }
                                     }
@@ -465,47 +467,6 @@ struct BarSettingsView: View {
                                           refreshMinutes: min(max(refresh, 5), 180)),
                 plugins: current.plugins
             )
-        }
-    }
-}
-
-/// Simple wrapping horizontal layout for bar pills so narrow widths wrap
-/// cleanly instead of clipping pills inside a drop zone.
-private struct FlowWrap: Layout {
-    var spacing: CGFloat = 6
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let maxWidth = proposal.width ?? .greatestFiniteMagnitude
-        var x: CGFloat = 0
-        var y: CGFloat = 0
-        var rowHeight: CGFloat = 0
-        for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if x > 0 && x + size.width > maxWidth {
-                x = 0
-                y += rowHeight + spacing
-                rowHeight = 0
-            }
-            x += size.width + spacing
-            rowHeight = max(rowHeight, size.height)
-        }
-        return CGSize(width: proposal.width ?? x, height: y + rowHeight)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var x = bounds.minX
-        var y = bounds.minY
-        var rowHeight: CGFloat = 0
-        for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if x > bounds.minX && x + size.width > bounds.maxX {
-                x = bounds.minX
-                y += rowHeight + spacing
-                rowHeight = 0
-            }
-            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
-            x += size.width + spacing
-            rowHeight = max(rowHeight, size.height)
         }
     }
 }

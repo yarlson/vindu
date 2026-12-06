@@ -127,7 +127,7 @@ public enum ConfigurationSerializer {
 
         for id in bar.plugins.keys.sorted() {
             guard let plugin = bar.plugins[id] else { continue }
-            var lines = ["[ui.bar.plugins.\(id)]"]
+            var lines = ["[ui.bar.plugins.\(tomlKey(id))]"]
             lines.append(contentsOf: renderCommandLines(plugin.command))
             lines.append("refresh_seconds = \(plugin.refreshSeconds)")
             if !plugin.events.isEmpty {
@@ -333,7 +333,8 @@ public enum ConfigurationSerializer {
     }
 
     private static func tomlNumber(_ value: Double) -> String {
-        guard value.isFinite else { return "0" }
+        if value.isNaN { return "nan" }
+        if value.isInfinite { return value.sign == .minus ? "-inf" : "inf" }
         if value == value.rounded() && abs(value) < 1e15 {
             return String(Int64(value))
         }
@@ -341,7 +342,8 @@ public enum ConfigurationSerializer {
     }
 
     private static func tomlFloat(_ value: Double) -> String {
-        guard value.isFinite else { return "0.0" }
+        if value.isNaN { return "nan" }
+        if value.isInfinite { return value.sign == .minus ? "-inf" : "inf" }
         let formatted = String(value)
         if !formatted.contains(".") && !formatted.contains("e") && !formatted.contains("E") {
             return formatted + ".0"
@@ -355,9 +357,17 @@ public enum ConfigurationSerializer {
 
     private static func tomlInlineMap(_ map: [String: String]) -> String {
         let entries = map.keys.sorted().map { key in
-            "\(key) = \(tomlString(map[key] ?? ""))"
+            "\(tomlKey(key)) = \(tomlString(map[key] ?? ""))"
         }
         return "{ \(entries.joined(separator: ", ")) }"
+    }
+
+    private static func tomlKey(_ key: String) -> String {
+        let isBare = !key.isEmpty && key.utf8.allSatisfy { byte in
+            (65...90).contains(byte) || (97...122).contains(byte)
+                || (48...57).contains(byte) || byte == 45 || byte == 95
+        }
+        return isBare ? key : tomlString(key)
     }
 
     static func tomlString(_ raw: String) -> String {

@@ -24,6 +24,8 @@ final class DaemonCoordinator {
     private var accessibilityGranted = false
     private var shuttingDown = false
     private var wroteCanonicalDefault = false
+    private var lastSavedAt = 0.0
+    private var lastSavedData: Data?
     private(set) var lastStartFailedDueToRunningInstance = false
 
     init(configPath: String,
@@ -74,7 +76,7 @@ final class DaemonCoordinator {
         wroteCanonicalDefault = controller.lastLoadWroteCanonicalDefault
 
         let configWatcher = ConfigWatcher(path: controller.path) { [weak self] in
-            self?.reloadConfiguration()
+            self?.reloadFromWatcher()
         }
         configWatcher.start()
         watcher = configWatcher
@@ -100,6 +102,10 @@ final class DaemonCoordinator {
     @discardableResult
     func saveConfiguration(_ snapshot: ConfigurationSnapshot) -> ConfigurationActivationResult {
         let result = controller.save(snapshot)
+        if case .activated(let saved) = result {
+            lastSavedAt = CFAbsoluteTimeGetCurrent()
+            lastSavedData = Data(ConfigurationSerializer.serialize(saved).utf8)
+        }
         handleActivation(result)
         return result
     }
@@ -167,6 +173,17 @@ final class DaemonCoordinator {
         windowManager = manager
         manager.bootstrap()
         onStateChanged?()
+    }
+
+    private func reloadFromWatcher() {
+        if let lastSavedData,
+           CFAbsoluteTimeGetCurrent() - lastSavedAt < 1.5,
+           let current = try? Data(contentsOf: URL(fileURLWithPath: controller.path)),
+           current == lastSavedData {
+            self.lastSavedData = nil
+            return
+        }
+        _ = reloadConfiguration()
     }
 
     @discardableResult
