@@ -146,6 +146,7 @@ public enum BarHeight: Equatable {
 public enum NativeBarItem: Equatable, Hashable {
     case workspaces
     case application
+    case menus
     case pause
     case mode
     case layout

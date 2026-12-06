@@ -38,9 +38,9 @@ mode_colors = ["#ff5555ee"]
 enabled = false
 position = "top"
 height = "auto"
-left = ["workspaces", "application"]
+left = ["menus"]
 center = ["layout"]
-right = ["pause", "mode", "windows", "network", "battery", "volume", "date"]
+right = ["workspaces", "pause", "mode", "windows", "network", "battery", "volume", "date"]
 
 [ui.bar.colors]
 background = "#111111cc"

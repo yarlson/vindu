@@ -17,6 +17,7 @@ struct DesktopBarSnapshot {
     let appProcessIdentifier: pid_t?
     let appName: String
     let windowTitle: String
+    let menuBarOwner: DesktopBarMenuBarOwner?
     let layout: LayoutKind
     let submap: String
     let paused: Bool
@@ -28,10 +29,14 @@ struct DesktopBarSnapshot {
 /// subscribing to the public IPC stream from inside the daemon.
 final class DesktopBar {
     var onWorkspaceSelected: ((Int, CGDirectDisplayID) -> Void)?
+    var onMenusChange: (() -> Void)? {
+        didSet { menuBar.onChange = onMenusChange }
+    }
 
     private var panels: [CGDirectDisplayID: NSPanel] = [:]
     private var views: [CGDirectDisplayID: DesktopBarView] = [:]
     private var appIcons: [pid_t: NSImage] = [:]
+    private let menuBar = DesktopBarMenuBar()
 
     func update(configuration: NativeBarConfiguration, snapshot: DesktopBarSnapshot,
                 primaryHeight: Double) {
@@ -41,6 +46,7 @@ final class DesktopBar {
         }
 
         refreshAppIcons(configuration: configuration, snapshot: snapshot)
+        menuBar.sync(owner: configuration.contains(.menus) ? snapshot.menuBarOwner : nil)
         let live = Set(snapshot.monitors.map(\.id))
         for id in Array(panels.keys) where !live.contains(id) {
             removePanel(for: id)
@@ -52,10 +58,13 @@ final class DesktopBar {
             view.onWorkspaceSelected = { [weak self] workspaceID in
                 self?.onWorkspaceSelected?(workspaceID, monitor.id)
             }
+            view.onMenuSelected = { [weak self] index in
+                self?.menuBar.toggle(index)
+            }
             panel.setFrame(Self.panelFrame(for: monitor, configuration: configuration,
                                            primaryHeight: primaryHeight), display: true)
             view.render(configuration: configuration, snapshot: snapshot, monitor: monitor,
-                        appIcons: appIcons)
+                        appIcons: appIcons, menus: menuBar.menus)
             panel.orderFrontRegardless()
         }
     }
@@ -65,6 +74,7 @@ final class DesktopBar {
             removePanel(for: id)
         }
         appIcons.removeAll()
+        menuBar.sync(owner: nil)
     }
 
     static func appIconProcessIdentifiers(configuration: NativeBarConfiguration,
@@ -145,6 +155,7 @@ private final class UnconstrainedPanel: NSPanel {
 
 final class DesktopBarView: NSView {
     var onWorkspaceSelected: ((Int) -> Void)?
+    var onMenuSelected: ((Int) -> Void)?
 
     private let left = NSStackView()
     private let center = NSStackView()
@@ -162,7 +173,7 @@ final class DesktopBarView: NSView {
     }
 
     func render(configuration: NativeBarConfiguration, snapshot: DesktopBarSnapshot,
-                monitor: Monitor, appIcons: [pid_t: NSImage]) {
+                monitor: Monitor, appIcons: [pid_t: NSImage], menus: DesktopBarMenus) {
         let metrics = DesktopBarMetrics(
             height: BarGeometry.resolvedHeight(displayFrame: monitor.frame,
                                                usable: monitor.usable,
@@ -174,7 +185,14 @@ final class DesktopBarView: NSView {
         for stack in [left, center, right] {
             stack.spacing = metrics.spacing
         }
-        leftLeading?.constant = metrics.horizontalPadding
+        // The system opens each dropdown under the frame its menu bar keeps
+        // for the title, so leading menus start where that menu bar starts.
+        if configuration.left.first == .menus, menus.isShown(on: monitor),
+           let first = menus.titles.first {
+            leftLeading?.constant = first.frame.minX - monitor.frame.minX
+        } else {
+            leftLeading?.constant = metrics.horizontalPadding
+        }
         rightTrailing?.constant = -metrics.horizontalPadding
         leftToRightGap?.constant = -metrics.horizontalPadding
 
@@ -184,11 +202,14 @@ final class DesktopBarView: NSView {
         center.isHidden = false
 
         render(configuration.left, into: left, configuration: configuration,
-               snapshot: snapshot, monitor: monitor, metrics: metrics, appIcons: appIcons)
+               snapshot: snapshot, monitor: monitor, metrics: metrics, appIcons: appIcons,
+               menus: menus)
         render(configuration.center, into: center, configuration: configuration,
-               snapshot: snapshot, monitor: monitor, metrics: metrics, appIcons: appIcons)
+               snapshot: snapshot, monitor: monitor, metrics: metrics, appIcons: appIcons,
+               menus: menus)
         render(configuration.right, into: right, configuration: configuration,
-               snapshot: snapshot, monitor: monitor, metrics: metrics, appIcons: appIcons)
+               snapshot: snapshot, monitor: monitor, metrics: metrics, appIcons: appIcons,
+               menus: menus)
 
         layoutSubtreeIfNeeded()
         center.isHidden = !BarZoneGeometry.centerIsVisible(
@@ -249,7 +270,8 @@ final class DesktopBarView: NSView {
     private func render(_ items: [NativeBarItem], into stack: NSStackView,
                         configuration: NativeBarConfiguration,
                         snapshot: DesktopBarSnapshot, monitor: Monitor,
-                        metrics: DesktopBarMetrics, appIcons: [pid_t: NSImage]) {
+                        metrics: DesktopBarMetrics, appIcons: [pid_t: NSImage],
+                        menus: DesktopBarMenus) {
         for item in items {
             switch item {
             case .workspaces:
@@ -271,6 +293,12 @@ final class DesktopBarView: NSView {
                                icon: snapshot.appProcessIdentifier.flatMap { appIcons[$0] },
                                metrics: metrics)
                 stack.addArrangedSubview(appView)
+            case .menus:
+                guard menus.isShown(on: monitor) else { continue }
+                stack.addArrangedSubview(DesktopBarMenusView(
+                    menus: menus, colors: configuration.colors, metrics: metrics,
+                    onSelect: { [weak self] index in self?.onMenuSelected?(index) }
+                ))
             default:
                 guard let presentation = indicatorPresentation(
                     item, snapshot: snapshot, monitor: monitor,
@@ -310,7 +338,7 @@ final class DesktopBarView: NSView {
                                                    color: pluginColor(value.color,
                                                                       colors: configuration.colors),
                                                    symbolNames: value.symbolNames)
-        case .workspaces, .application:
+        case .workspaces, .application, .menus:
             return nil
         default:
             return builtinIndicatorPresentation(item, snapshot: snapshot,
@@ -384,7 +412,7 @@ final class DesktopBarView: NSView {
             return snapshot.system.volume?.text
         case .weather:
             return snapshot.system.weather?.text
-        case .workspaces, .application, .plugin:
+        case .workspaces, .application, .menus, .plugin:
             return nil
         }
     }
@@ -578,7 +606,7 @@ final class WorkspaceButton: NSButton {
     }
 }
 
-private extension ConfigurationColor {
+extension ConfigurationColor {
     var displayColor: MLColor {
         MLColor(r: red, g: green, b: blue, a: alpha)
     }

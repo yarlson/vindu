@@ -201,6 +201,7 @@ final class WindowManager {
             _ = self.dispatch(.workspace(.id(workspaceID)))
         }
         desktopBarRefresh.onChange = { [weak self] in self?.refreshDesktopBar() }
+        desktopBar.onMenusChange = { [weak self] in self?.refreshDesktopBar() }
         applyConfiguration(configuration, broadcastReload: false)
 
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -929,6 +930,7 @@ extension WindowManager: AXBridgeDelegate {
     func systemFocusedSurfaceChanged(_ id: WindowID?) {
         systemFocusedSurface = id
         syncBorder()
+        refreshDesktopBar()
     }
 
     func windowMovedOrResized(_ id: WindowID, frame: CGRect) {

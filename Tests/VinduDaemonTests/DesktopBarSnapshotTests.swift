@@ -43,11 +43,11 @@ struct DesktopBarSnapshotTests {
     }
 
     @Test(arguments: [
-        ("[ui.bar]\nleft = [\"workspaces\", \"application\"]\n[ui.bar.workspaces]\napp_icon = true",
+        ("[ui.bar]\nleft = [\"workspaces\", \"application\"]\nright = []\n[ui.bar.workspaces]\napp_icon = true",
          Set<pid_t>([7, 8, 9])),
-        ("[ui.bar]\nleft = [\"workspaces\", \"application\"]", Set<pid_t>([9])),
-        ("[ui.bar]\nleft = [\"workspaces\"]\n[ui.bar.workspaces]\napp_icon = true", Set<pid_t>([7, 8])),
-        ("[ui.bar]\nleft = [\"application\"]\n[ui.bar.workspaces]\napp_icon = true", Set<pid_t>([9])),
+        ("[ui.bar]\nleft = [\"workspaces\", \"application\"]\nright = []", Set<pid_t>([9])),
+        ("[ui.bar]\nleft = [\"workspaces\"]\nright = []\n[ui.bar.workspaces]\napp_icon = true", Set<pid_t>([7, 8])),
+        ("[ui.bar]\nleft = [\"application\"]\nright = []\n[ui.bar.workspaces]\napp_icon = true", Set<pid_t>([9])),
     ])
     func barLoadsIconsOnlyForAppsItShows(bar: String, expected: Set<pid_t>) throws {
         let configuration = try compileConfiguration("schema = 1\n" + bar).ui.bar

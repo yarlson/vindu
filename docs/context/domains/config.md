@@ -82,9 +82,12 @@ not the remaining space center. If it would overlap either side or the notch,
 Vindu hides the whole center zone instead of shifting it. Items cannot repeat
 across zones.
 
-Built-ins are `workspaces`, `application`, `pause`, `mode`, `layout`, `windows`,
-`date`, `battery`, `network`, `keyboard`, `volume`, and `weather`. Weather needs
-validated coordinates and sends them to Open-Meteo when refreshed.
+Built-ins are `workspaces`, `application`, `menus`, `pause`, `mode`, `layout`,
+`windows`, `date`, `battery`, `network`, `keyboard`, `volume`, and `weather`.
+`menus` shows the Apple menu and the frontmost app's menus, and opens their
+system dropdowns. By default, `left` holds `menus` and `right` starts with
+`workspaces`; omitted zones drop items already placed in configured zones.
+Weather needs validated coordinates and sends them to Open-Meteo when refreshed.
 
 `ui.bar.workspaces.app_icon` (default false) draws an app icon behind each
 workspace pill's label. `app_icon_opacity` (0.05 to 1, default 0.35) and

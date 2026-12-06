@@ -173,6 +173,48 @@ struct NativeConfigurationTests {
         """, contains: "0 or between 5 and 3600")
     }
 
+    @Test func defaultBarShowsMenusLeftAndWorkspacesRight() throws {
+        let bar = try compile("schema = 1\n").ui.bar
+
+        #expect(bar.left == [.menus])
+        #expect(bar.center == [.layout])
+        #expect(bar.right == [.workspaces, .pause, .mode, .windows, .network, .battery, .volume, .date])
+    }
+
+    @Test func omittedBarZonesDropItemsPlacedInConfiguredZones() throws {
+        let legacyLeft = try compile("""
+        schema = 1
+        [ui.bar]
+        left = ["workspaces", "application"]
+        """).ui.bar
+
+        #expect(legacyLeft.left == [.workspaces, .application])
+        #expect(legacyLeft.center == [.layout])
+        #expect(legacyLeft.right == [.pause, .mode, .windows, .network, .battery, .volume, .date])
+
+        let movedDefaults = try compile("""
+        schema = 1
+        [ui.bar]
+        right = ["menus", "layout", "date"]
+        """).ui.bar
+
+        #expect(movedDefaults.left == [])
+        #expect(movedDefaults.center == [])
+        #expect(movedDefaults.right == [.menus, .layout, .date])
+
+        expectFailure("""
+        schema = 1
+        [ui.bar]
+        left = ["workspaces", "workspaces"]
+        """, contains: "bar item 'workspaces' appears more than once")
+        expectFailure("""
+        schema = 1
+        [ui.bar]
+        left = ["workspaces"]
+        right = ["workspaces"]
+        """, contains: "bar item 'workspaces' appears more than once")
+    }
+
     @Test func barPluginCountIsCappedAtSixteen() throws {
         _ = try compile(barPluginsConfiguration(count: 16))
         expectFailure(barPluginsConfiguration(count: 17),
