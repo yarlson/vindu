@@ -133,7 +133,7 @@ struct OnboardingView: View {
                 }
             }
             .padding(4)
-            .vinduSurfaceCard(cornerRadius: 999)
+            .vinduFloatingGlass(cornerRadius: 999)
         }
     }
 

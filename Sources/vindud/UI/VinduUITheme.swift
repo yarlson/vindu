@@ -12,30 +12,43 @@ struct VinduSurfaceCardModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        content
+            .background(Color(nsColor: .controlBackgroundColor).opacity(0.72), in: shape)
+            .overlay(
+                shape.strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
+            )
+    }
+}
+
+struct VinduFloatingGlassModifier: ViewModifier {
+    let cornerRadius: CGFloat
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             content
                 .glassEffect(.regular, in: shape)
         } else {
-            fallbackSurface(content, shape: shape)
+            content
+                .background(.regularMaterial, in: shape)
+                .overlay(shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
         }
         #else
-        fallbackSurface(content, shape: shape)
-        #endif
-    }
-
-    private func fallbackSurface(_ content: Content, shape: RoundedRectangle) -> some View {
         content
             .background(.regularMaterial, in: shape)
-            .overlay(
-                shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-            )
+            .overlay(shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
+        #endif
     }
 }
 
 extension View {
     func vinduSurfaceCard(cornerRadius: CGFloat = 14) -> some View {
         modifier(VinduSurfaceCardModifier(cornerRadius: cornerRadius))
+    }
+
+    func vinduFloatingGlass(cornerRadius: CGFloat = 999) -> some View {
+        modifier(VinduFloatingGlassModifier(cornerRadius: cornerRadius))
     }
 }
 
