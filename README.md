@@ -139,9 +139,9 @@ mode_colors = ["#ff5555ee"]
 enabled = false
 position = "top"
 height = "auto"
-left = ["workspaces", "application"]
+left = ["menus"]
 center = ["layout"]
-right = ["pause", "mode", "windows", "network", "battery", "volume", "date"]
+right = ["workspaces", "pause", "mode", "windows", "network", "battery", "volume", "date"]
 
 [ui.bar.colors]
 background = "#111111cc"
@@ -208,9 +208,15 @@ display, even when the side zones have different widths. Vindu hides the whole
 center zone when it would overlap a side or the notch; it never shifts it off
 center. Empty zones are valid.
 
-Built-in items are `workspaces`, `application`, `pause`, `mode`, `layout`,
-`windows`, `date`, `battery`, `network`, `keyboard`, `volume`, and `weather`.
-An item can appear in only one zone.
+Built-in items are `workspaces`, `application`, `menus`, `pause`, `mode`,
+`layout`, `windows`, `date`, `battery`, `network`, `keyboard`, `volume`, and
+`weather`. An item can appear in only one zone.
+
+`menus` shows the Apple menu and the menus of the frontmost app, like the left
+side of the macOS menu bar. A click opens the app's own dropdown, so it has the
+same items as the system menu. Put `menus` first in `left` so that each
+dropdown opens directly below its title. The item shows only on the display
+whose menu bar the app uses.
 
 Each workspace pill can show an app icon behind the workspace number. The icon
 shows the app of the window you last focused on that workspace or moved there.

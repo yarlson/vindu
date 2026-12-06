@@ -75,6 +75,10 @@ extension WindowManager {
             appProcessIdentifier: active?.pid ?? frontmost?.processIdentifier,
             appName: active?.clazz ?? frontmost?.localizedName ?? "",
             windowTitle: active?.title ?? "",
+            menuBarOwner: frontmost.map {
+                DesktopBarMenuBarOwner(processIdentifier: $0.processIdentifier,
+                                       focusedSurface: systemFocusedSurface)
+            },
             layout: configuration.layout.kind,
             submap: tap.activeMode == "default" ? "" : tap.activeMode,
             paused: paused,

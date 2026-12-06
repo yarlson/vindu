@@ -131,19 +131,24 @@ enum ConfigurationSemanticCompiler {
         }
 
         let plugins = try compilePlugins(file?.plugins ?? [:])
-        let left = try compileBarItems(file?.left ?? ["workspaces", "application"], path: "ui.bar.left")
-        let center = try compileBarItems(file?.center ?? ["layout"], path: "ui.bar.center")
-        let right = try compileBarItems(file?.right ?? ["pause", "mode", "windows", "network", "battery", "volume", "date"],
-                                        path: "ui.bar.right")
-        var seen: Set<NativeBarItem> = []
-        for item in left + center + right {
-            guard seen.insert(item).inserted else {
+        let explicitLeft = try file?.left.map { try compileBarItems($0, path: "ui.bar.left") }
+        let explicitCenter = try file?.center.map { try compileBarItems($0, path: "ui.bar.center") }
+        let explicitRight = try file?.right.map { try compileBarItems($0, path: "ui.bar.right") }
+
+        var explicitItems: Set<NativeBarItem> = []
+        for item in (explicitLeft ?? []) + (explicitCenter ?? []) + (explicitRight ?? []) {
+            guard explicitItems.insert(item).inserted else {
                 throw invalid("ui.bar", "bar item '\(barItemName(item))' appears more than once")
             }
             if case .plugin(let id) = item, plugins[id] == nil {
                 throw invalid("ui.bar", "bar plugin '\(id)' is not configured")
             }
         }
+
+        let left = explicitLeft ?? defaultLeftBarItems.filter { !explicitItems.contains($0) }
+        let center = explicitCenter ?? defaultCenterBarItems.filter { !explicitItems.contains($0) }
+        let right = explicitRight ?? defaultRightBarItems.filter { !explicitItems.contains($0) }
+        let seen = Set(left + center + right)
 
         let colors = file?.colors
         let weather = try file?.weather.map { value -> NativeBarWeather in
@@ -231,6 +236,12 @@ enum ConfigurationSemanticCompiler {
 
     static let maximumBarPlugins = 16
 
+    private static let defaultLeftBarItems: [NativeBarItem] = [.menus]
+    private static let defaultCenterBarItems: [NativeBarItem] = [.layout]
+    private static let defaultRightBarItems: [NativeBarItem] = [
+        .workspaces, .pause, .mode, .windows, .network, .battery, .volume, .date,
+    ]
+
     private static let allowedPluginEvents: Set<String> = [
         "workspace", "workspacev2", "focusedmon", "activewindow", "activewindowv2",
         "openwindow", "closewindow", "movewindow", "fullscreen", "changefloatingmode",
@@ -243,6 +254,7 @@ enum ConfigurationSemanticCompiler {
             switch name {
             case "workspaces": return .workspaces
             case "application": return .application
+            case "menus": return .menus
             case "pause": return .pause
             case "mode": return .mode
             case "layout": return .layout
@@ -266,6 +278,7 @@ enum ConfigurationSemanticCompiler {
         switch item {
         case .workspaces: return "workspaces"
         case .application: return "application"
+        case .menus: return "menus"
         case .pause: return "pause"
         case .mode: return "mode"
         case .layout: return "layout"

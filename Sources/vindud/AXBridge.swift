@@ -34,6 +34,20 @@ enum WindowResizeCapability {
     case unknown
 }
 
+let finderBundleIdentifier = "com.apple.finder"
+
+/// Finder owns the desktop, so activating it is how macOS focuses an empty
+/// desktop.
+func activateFinder() {
+    guard let finder = NSRunningApplication
+        .runningApplications(withBundleIdentifier: finderBundleIdentifier).first else { return }
+    if #available(macOS 14.0, *) {
+        finder.activate()
+    } else {
+        finder.activate(options: [])
+    }
+}
+
 func shouldRefreshSystemFocus(registeredPID: pid_t, frontmostPID: pid_t?) -> Bool {
     registeredPID == frontmostPID
 }

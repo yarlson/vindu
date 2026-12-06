@@ -61,7 +61,8 @@ flipped coordinates appear only at AppKit UI and cursor-position boundaries.
 - Workspaces: numbered, named, special, per-monitor visibility, dynamic lifecycle,
   and display-name assignments that retry after monitor changes.
 - Desktop bar: same-process AppKit bar with independent left, true-center, and
-  right zones, built-in state items, weather, and bounded script plugins.
+  right zones, the Apple and app menus, built-in state items, weather, and
+  bounded script plugins.
 - Scripting: request/response command socket, JSON information replies, and a push
   event socket.
 - Multi-monitor: directional focus and movement, workspace-to-monitor moves, and

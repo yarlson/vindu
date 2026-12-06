@@ -62,7 +62,7 @@ struct DesktopBarIndicatorPresentation {
                 : ["speaker.wave.2.fill", "speaker.wave.2"]
         case .weather:
             return ["cloud.sun.fill", "cloud.sun"]
-        case .workspaces, .application, .plugin:
+        case .workspaces, .application, .menus, .plugin:
             return []
         }
     }
@@ -101,6 +101,7 @@ struct DesktopBarIndicatorPresentation {
         case .weather: name = "Weather"
         case .workspaces: name = "Workspaces"
         case .application: name = "Application"
+        case .menus: name = "Menus"
         case .plugin(let id): name = id
         }
         return text.isEmpty ? name : "\(name): \(text)"

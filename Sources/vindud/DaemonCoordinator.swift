@@ -132,7 +132,8 @@ final class DaemonCoordinator {
             runtimeWarningsChanged: { [weak self] warnings in
                 self?.controller.replaceRuntimeWarnings(warnings)
             },
-            quit: { [weak self] in self?.shutdown() }
+            quit: { [weak self] in self?.shutdown() },
+            focusDesktop: activateFinder
         )
         windowManager = manager
         manager.bootstrap()

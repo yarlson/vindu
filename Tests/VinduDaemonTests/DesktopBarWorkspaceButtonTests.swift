@@ -115,7 +115,7 @@ struct DesktopBarWorkspaceButtonTests {
         let view = DesktopBarView(frame: NSRect(x: 0, y: 0, width: 800, height: 28))
 
         view.render(configuration: configuration, snapshot: snapshot, monitor: monitor,
-                    appIcons: [7: red, 9: blue])
+                    appIcons: [7: red, 9: blue], menus: DesktopBarMenus())
 
         let subviews = descendants(of: view)
         let pill = try #require(subviews.compactMap { $0 as? WorkspaceButton }.first)
