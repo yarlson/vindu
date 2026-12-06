@@ -25,17 +25,18 @@ tiling continues without the border.
 
 ## Quick start
 
-Vindu needs macOS 13 or later. Release binaries are universal, so they run on
-Apple Silicon and Intel Macs.
+Vindu needs macOS 15 (Sequoia) or later. Releases ship as a Developer ID signed
+and Apple-notarized universal macOS app (`Vindu.app`) for Apple Silicon and Intel
+Macs.
 
 ```sh
-brew install yarlson/tap/vindu
-brew services start vindu
+brew install --cask yarlson/tap/vindu
 ```
 
-The first start writes `~/.config/vindu/vindu.toml`. Vindu validates the file
-before it asks for Accessibility access. Enable `vindud` in System Settings →
-Privacy & Security → Accessibility, then windows tile without a restart.
+Open **Vindu** from Applications. The built-in Setup Assistant checks your
+installation path, retires any older CLI or Homebrew background LaunchAgents,
+guides you through granting Accessibility access, and registers Start at Login.
+The first start also writes `~/.config/vindu/vindu.toml`.
 
 Try these actions:
 
@@ -46,25 +47,29 @@ Try these actions:
 5. Press `alt + s` to show the scratchpad. `alt + shift + s` sends a window to it.
 6. Hold `alt` and drag a window through the grid.
 
-The first launch shows a keybinding sheet. The menu bar item can show it again,
-pause tiling, open the config, or quit. `alt + shift + p` also pauses tiling.
-Service logs are in `~/Library/Logs/vindu/vindud.log`.
+Open **Settings…** (`⌘,`) from the menu bar item to drag and drop desktop bar
+zones, assign workspaces to displays, reorder window rules, and preview layouts
+live—changes validate and write back to `~/.config/vindu/vindu.toml`. The menu
+bar item also reopens the Setup Assistant or keybinding sheet, pauses tiling
+(`alt + shift + p`), opens the raw config file, or quits.
 
 ### Install without Homebrew
 
-Each release has a universal ZIP, a `checksums.txt` file, and a build
+Each release ships a signed, notarized, stapled universal disk image
+(`Vindu-vX.Y.Z-macos-universal.dmg`), a `checksums.txt` file, and a build
 provenance attestation. Download and verify them with the GitHub CLI:
 
 ```sh
 gh release download --repo yarlson/vindu \
-  --pattern 'vindu-*-macos-universal.zip' --pattern checksums.txt
+  --pattern 'Vindu-*-macos-universal.dmg' --pattern checksums.txt
 shasum -a 256 -c checksums.txt
-gh attestation verify vindu-*-macos-universal.zip --repo yarlson/vindu
-unzip vindu-*-macos-universal.zip
+gh attestation verify Vindu-*-macos-universal.dmg --repo yarlson/vindu
+open Vindu-*-macos-universal.dmg
 ```
 
-Move `vindu/vindud` and `vindu/vinductl` to a directory on your `PATH`. Then run
-`vindud --install-service` to start Vindu at login.
+Drag **Vindu.app** into **Applications** and open it. Inside Settings (or the
+Setup Assistant), you can optionally link the bundled `vinductl` CLI onto your
+`PATH`.
 
 ## Configuration
 

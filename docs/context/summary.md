@@ -19,17 +19,19 @@ TOML decoding dependency.
 
 Five targets keep platform work outside the portable model:
 
-- `VinduCore` owns the strict configuration compiler, immutable configuration
-  types, typed actions, layouts, workspace registry, rule matching, and public
-  IPC models.
-- `VinduDaemonSupport` owns configuration file selection and loading, the active
-  configuration controller, sockets, file watching, LaunchAgent rendering, bar
+- `VinduCore` owns the strict configuration compiler and canonical serializer,
+  immutable configuration types, typed actions, layouts, workspace registry,
+  rule matching, and public IPC models.
+- `VinduDaemonSupport` owns configuration file selection, validated atomic
+  saving, the active configuration controller, sockets, file watching, bundle
+  location/legacy LaunchAgent/CLI symlink support, LaunchAgent rendering, bar
   plugin execution, and weather fetches.
 - `VinduBorderEngine` is the internal C boundary for the optional focus border.
   It dynamically loads private WindowServer symbols and owns one border surface.
-- `vindud` owns AppKit, Accessibility, input, monitors, border coordination, the
-  desktop bar, and runtime orchestration. AX events, input, config reloads, and
-  IPC all reach `WindowManager` on the main queue.
+- `vindud` (packaged as `Vindu.app`) owns AppKit/SwiftUI, Onboarding, Settings,
+  Accessibility, input, monitors, border coordination, the desktop bar, and
+  runtime orchestration. AX events, input, config reloads, and IPC all reach
+  `WindowManager` on the main queue.
 - `vinductl` checks configuration files offline and acts as a thin socket client
   for a running daemon.
 
@@ -67,15 +69,20 @@ flipped coordinates appear only at AppKit UI and cursor-position boundaries.
   event socket.
 - Multi-monitor: directional focus and movement, workspace-to-monitor moves, and
   hotplug re-homing.
-- Onboarding: menu bar controls, a keybinding sheet, and pause/resume.
+- Onboarding & Settings: animated SwiftUI Setup Assistant (install path check,
+  legacy LaunchAgent cleanup, live Accessibility grant, `SMAppService.mainApp`
+  login item), drag-and-drop Settings window synced atomically to `vindu.toml`,
+  menu bar controls, a keybinding sheet, and pause/resume.
 
 ## Tech stack
 
-- Swift tools 6.0 in language mode 5, SwiftPM, macOS 13+, one internal C target.
+- Swift tools 6.0 in language mode 5, SwiftPM, macOS 15+ (Sequoia), one internal C target.
 - `TOMLDecoder` 0.4.5 at an exact revision, with no transitive dependencies.
-- AppKit, ApplicationServices, and CGEvent taps in the daemon; CoreGraphics and
-  a dynamically loaded WindowServer boundary in the border engine.
-- GitHub Actions CI on a two-image macOS matrix; tag releases include universal
-  binaries, provenance attestation, and a Homebrew formula update.
+- AppKit, SwiftUI, ServiceManagement, ApplicationServices, and CGEvent taps in
+  `Vindu.app`; CoreGraphics and a dynamically loaded WindowServer boundary in
+  the border engine.
+- GitHub Actions CI on a two-image macOS matrix (`macos-15`, `macos-26`); tag
+  releases publish a Developer ID signed, Apple-notarized universal DMG with
+  provenance attestation and a Homebrew Cask update.
 
 See [context-map.md](context-map.md) for the file index.

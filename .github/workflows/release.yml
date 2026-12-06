@@ -16,7 +16,7 @@ permissions:
 jobs:
   release:
     runs-on: macos-26
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       # actions/checkout v6
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
@@ -25,16 +25,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
         run: |
           set -euo pipefail
           if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "release tag must match vX.Y.Z" >&2
             exit 1
           fi
-          if [[ -z "$HOMEBREW_TAP_TOKEN" ]]; then
-            echo "HOMEBREW_TAP_TOKEN is required" >&2
-            exit 1
-          fi
+          for secret_name in HOMEBREW_TAP_TOKEN APPLE_CERTIFICATE_BASE64 APPLE_CERTIFICATE_PASSWORD \
+                             APPLE_SIGNING_IDENTITY APPLE_API_KEY_BASE64 APPLE_API_KEY_ID APPLE_API_ISSUER_ID; do
+            if [[ -z "${!secret_name}" ]]; then
+              echo "$secret_name secret is required" >&2
+              exit 1
+            fi
+          done
+
           EXISTING_RELEASE_ID="$(
             gh api --paginate \
               "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
@@ -71,6 +81,33 @@ jobs:
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           persist-credentials: false
 
+      - name: Import Developer ID signing certificate
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="${RUNNER_TEMP}/vindu-signing.keychain-db"
+          KEYCHAIN_PASS="$(uuidgen)"
+          CERT_PATH="${RUNNER_TEMP}/developer-id.p12"
+          ASC_KEY_PATH="${RUNNER_TEMP}/AuthKey.p8"
+
+          printf '%s' "$APPLE_CERTIFICATE_BASE64" | base64 --decode > "$CERT_PATH"
+          printf '%s' "$APPLE_API_KEY_BASE64" | base64 --decode > "$ASC_KEY_PATH"
+          chmod 600 "$CERT_PATH" "$ASC_KEY_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH" $(security list-keychain -d user | tr -d '"')
+
+          echo "KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+          echo "ASC_KEY_PATH=$ASC_KEY_PATH" >> "$GITHUB_ENV"
+          rm -f "$CERT_PATH"
+
       # Per-triple builds + lipo: works with any Swift toolchain, unlike
       # `swift build --arch a --arch b`, which requires Xcode's xcbuild.
       - name: Build universal binaries
@@ -78,45 +115,61 @@ jobs:
           set -euo pipefail
           swift build -c release --triple arm64-apple-macosx
           swift build -c release --triple x86_64-apple-macosx
-          mkdir -p dist/vindu
+          mkdir -p dist/bin
           for bin in vindud vinductl; do
             lipo -create \
               ".build/arm64-apple-macosx/release/$bin" \
               ".build/x86_64-apple-macosx/release/$bin" \
-              -output "dist/vindu/$bin"
+              -output "dist/bin/$bin"
           done
 
-      - name: Ad-hoc sign binaries
-        run: |
-          set -euo pipefail
-          for bin in vindud vinductl; do
-            codesign --force --sign - "dist/vindu/$bin"
-          done
-
-      - name: Smoke test
+      - name: Package and sign Vindu.app
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
         run: |
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
-          VINDUD_VERSION="$(dist/vindu/vindud --version)"
-          VINDUCTL_VERSION="$(dist/vindu/vinductl --version)"
+          ./scripts/package-app.sh \
+            --vindud dist/bin/vindud \
+            --vinductl dist/bin/vinductl \
+            --output dist/Vindu.app \
+            --version "$VERSION" \
+            --sign-identity "$APPLE_SIGNING_IDENTITY"
 
-          for bin in vindud vinductl; do
-            lipo -archs "dist/vindu/$bin" | grep -q "x86_64 arm64"
-            codesign --verify --strict --verbose=2 "dist/vindu/$bin"
+          VINDUD_VERSION="$(dist/Vindu.app/Contents/MacOS/Vindu --version)"
+          VINDUCTL_VERSION="$(dist/Vindu.app/Contents/MacOS/vinductl --version)"
+          for bin in dist/Vindu.app/Contents/MacOS/Vindu dist/Vindu.app/Contents/MacOS/vinductl; do
+            lipo -archs "$bin" | grep -q "x86_64 arm64"
           done
-          printf '%s\n' "$VINDUD_VERSION" "$VINDUCTL_VERSION"
           test "$VINDUD_VERSION" = "vindu $VERSION"
           test "$VINDUCTL_VERSION" = "vinductl $VERSION"
 
-      - name: Package ZIP
+      - name: Build, sign, notarize, and staple styled DMG
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
         run: |
           set -euo pipefail
-          cp README.md examples/vindu.toml dist/vindu/
-          ARTIFACT="vindu-${GITHUB_REF_NAME}-macos-universal.zip"
-          ditto -c -k --keepParent dist/vindu "$ARTIFACT"
+          ARTIFACT="Vindu-${GITHUB_REF_NAME}-macos-universal.dmg"
+          python3 -m venv "${RUNNER_TEMP}/dmgbuild-venv"
+          "${RUNNER_TEMP}/dmgbuild-venv/bin/pip" install --quiet "dmgbuild==1.6.5"
+
+          ./scripts/build-dmg.sh \
+            --app dist/Vindu.app \
+            --output "$ARTIFACT" \
+            --sign-identity "$APPLE_SIGNING_IDENTITY" \
+            --dmgbuild "${RUNNER_TEMP}/dmgbuild-venv/bin/dmgbuild"
+
+          ./scripts/notarize.sh \
+            --dmg "$ARTIFACT" \
+            --key "$ASC_KEY_PATH" \
+            --key-id "$APPLE_API_KEY_ID" \
+            --issuer "$APPLE_API_ISSUER_ID"
+
           shasum -a 256 "$ARTIFACT" > checksums.txt
 
-      - name: Prepare Homebrew formula
+      - name: Prepare Homebrew Cask and tap migration
         run: |
           set -euo pipefail
           SHA="$(awk 'NR == 1 { print $1 }' checksums.txt)"
@@ -126,13 +179,24 @@ jobs:
             exit 1
           fi
 
+          mkdir -p tap/Casks
           sed -e "s/__TAG__/${GITHUB_REF_NAME}/g" \
               -e "s/__VERSION__/${VERSION}/g" \
               -e "s/__SHA256__/${SHA}/g" \
-              packaging/vindu.rb.tmpl > tap/Formula/vindu.rb
-          ruby -c tap/Formula/vindu.rb
+              packaging/vindu.cask.rb.tmpl > tap/Casks/vindu.rb
+          rm -f tap/Formula/vindu.rb
+
+          python3 - <<'PY'
+          import json, pathlib
+          migrations = pathlib.Path("tap/tap_migrations.json")
+          data = json.loads(migrations.read_text()) if migrations.exists() else {}
+          data["vindu"] = "yarlson/tap"
+          migrations.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+          PY
+
+          ruby -c tap/Casks/vindu.rb
           cd tap
-          brew style --only-cops FormulaAudit Formula/vindu.rb
+          brew style --only-cops Cask Casks/vindu.rb
 
       - name: Revalidate release target
         env:
@@ -164,63 +228,49 @@ jobs:
             exit 1
           fi
 
-      # Cryptographic link between the ZIP and this exact workflow run;
+      # Cryptographic link between the DMG and this exact workflow run;
       # verifiable with `gh attestation verify`.
       - name: Attest build provenance
         uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373 # v4
         with:
-          subject-path: vindu-*.zip
+          subject-path: Vindu-*.dmg
 
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          REMOTE_TAG_COMMIT="$(
-            git ls-remote origin \
-              "refs/tags/${GITHUB_REF_NAME}" \
-              "refs/tags/${GITHUB_REF_NAME}^{}" \
-              | awk '
-                  $2 ~ /\^\{\}$/ { peeled = $1 }
-                  $2 !~ /\^\{\}$/ { direct = $1 }
-                  END { if (peeled != "") print peeled; else print direct }
-                '
-          )"
-          if [[ "$REMOTE_TAG_COMMIT" != "$GITHUB_SHA" ]]; then
-            echo "remote tag does not point at workflow commit $GITHUB_SHA" >&2
-            exit 1
-          fi
-
+          ARTIFACT="Vindu-${GITHUB_REF_NAME}-macos-universal.dmg"
           gh release create "$GITHUB_REF_NAME" \
             --verify-tag \
             --fail-on-no-commits \
-            --title "vindu $GITHUB_REF_NAME" \
+            --title "Vindu $GITHUB_REF_NAME" \
             --generate-notes \
-            --notes "Ad-hoc signed macOS universal binaries." \
-            vindu-*.zip checksums.txt
+            --notes "Developer ID signed and Apple-notarized macOS universal disk image (macOS 15 Sequoia or later)." \
+            "$ARTIFACT" checksums.txt
 
-      # The published asset must round-trip before the formula points at it:
-      # download from the release URL, verify the checksum, run the binaries.
-      - name: Verify published artifact
+      # Round-trip the published DMG before pointing Homebrew Cask at it.
+      - name: Verify published DMG
         run: |
           set -euo pipefail
-          mkdir verify && cd verify
-          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
-            --retry-max-time 60 -o release.zip \
-            "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/vindu-${GITHUB_REF_NAME}-macos-universal.zip"
-          echo "$(awk '{print $1}' ../checksums.txt)  release.zip" | shasum -a 256 -c -
-          unzip -q release.zip
-
           VERSION="${GITHUB_REF_NAME#v}"
-          VINDUD_VERSION="$(vindu/vindud --version)"
-          VINDUCTL_VERSION="$(vindu/vinductl --version)"
-          for bin in vindud vinductl; do
-            lipo -archs "vindu/$bin" | grep -q "x86_64 arm64"
-            codesign --verify --strict --verbose=2 "vindu/$bin"
+          ARTIFACT="Vindu-${GITHUB_REF_NAME}-macos-universal.dmg"
+          mkdir -p verify/mnt
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+            --retry-max-time 60 -o "verify/$ARTIFACT" \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/${ARTIFACT}"
+          (cd verify && echo "$(awk '{print $1}' ../checksums.txt)  ${ARTIFACT}" | shasum -a 256 -c -)
+          xcrun stapler validate "verify/$ARTIFACT"
+
+          diskutil image attach --readOnly --mountOptions nobrowse --mountPoint "$PWD/verify/mnt" "verify/$ARTIFACT"
+          trap 'diskutil eject "$PWD/verify/mnt" >/dev/null 2>&1 || true' EXIT
+
+          spctl --assess --type execute --verbose=4 "verify/mnt/Vindu.app"
+          for bin in verify/mnt/Vindu.app/Contents/MacOS/Vindu verify/mnt/Vindu.app/Contents/MacOS/vinductl; do
+            lipo -archs "$bin" | grep -q "x86_64 arm64"
           done
-          printf '%s\n' "$VINDUD_VERSION" "$VINDUCTL_VERSION"
-          test "$VINDUD_VERSION" = "vindu $VERSION"
-          test "$VINDUCTL_VERSION" = "vinductl $VERSION"
+          test "$(verify/mnt/Vindu.app/Contents/MacOS/Vindu --version)" = "vindu $VERSION"
+          test "$(verify/mnt/Vindu.app/Contents/MacOS/vinductl --version)" = "vinductl $VERSION"
 
       - name: Update Homebrew tap
         env:
@@ -228,13 +278,13 @@ jobs:
         run: |
           set -euo pipefail
           cd tap
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add Formula/vindu.rb
+          git add -A Formula/vindu.rb Casks/vindu.rb tap_migrations.json
           if git diff --cached --quiet; then
-            echo "Homebrew formula already matches $GITHUB_REF_NAME"
+            echo "Homebrew tap already matches $GITHUB_REF_NAME"
             exit 0
           fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
           git commit -m "vindu ${GITHUB_REF_NAME}"
 
           AUTH="$(printf 'x-access-token:%s' "$HOMEBREW_TAP_TOKEN" | base64 | tr -d '\n')"
@@ -248,3 +298,11 @@ jobs:
             echo "tap token persisted in git config" >&2
             exit 1
           fi
+
+      - name: Clean up ephemeral signing material
+        if: always()
+        run: |
+          if [[ -n "${KEYCHAIN_PATH:-}" ]]; then
+            security delete-keychain "$KEYCHAIN_PATH" >/dev/null 2>&1 || true
+          fi
+          rm -f "${ASC_KEY_PATH:-}" "${RUNNER_TEMP}/developer-id.p12"

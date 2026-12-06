@@ -76,9 +76,9 @@ Every private symbol is resolved at runtime from the fixed SkyLight framework pa
 
 The pause action (default `option+shift+p`) suspends all enforcement: arrangement, stashing, and tile holding stop; the border hides; focus events stop switching workspaces; and runtime dispatchers other than pause, exit, and command execution return an error. Floating frames are still tracked so they stay where the user leaves them. Resume re-stashes hidden workspaces and re-arranges everything. Pause is a timeout, not a keyboard mode.
 
-## Menu bar and cheat sheet
+## Menu bar, onboarding, settings, and cheat sheet
 
-A status item (hidden with `ui.menu_bar.enabled = false`) shows daemon presence, dims while paused, and offers pause or resume, the keybinding sheet, opening the selected config file, and quit. The sheet is a click-to-dismiss view rendered from the active typed bindings through `BindDisplay` in VinduCore. It uses macOS modifier symbols and plain action labels; digit runs collapse to `1...9`. It appears automatically after Vindu writes the first native config, and large configurations scroll inside the monitor bounds.
+A status item (hidden with `ui.menu_bar.enabled = false`) shows daemon presence, dims while paused, and offers pause or resume, Settings (`⌘,`), Setup Assistant, the keybinding sheet, opening the selected config file, and quit. `WindowPresentationController` switches `NSApp.activationPolicy` from `.accessory` to `.regular` only while Onboarding or Settings is open, returning to `.accessory` when all normal windows close. The sheet is a click-to-dismiss view rendered from the active typed bindings through `BindDisplay` in VinduCore. It uses macOS modifier symbols and plain action labels; digit runs collapse to `1...9`. It appears automatically after Vindu writes the first native config, and large configurations scroll inside the monitor bounds.
 
 ## Desktop bar
 

@@ -66,9 +66,11 @@
   windows must respect `hidden` and `nativeFullscreen`.
 - The daemon uses Swift language mode 5 under tools 6.0 because its AX and event
   tap callbacks cross C APIs that strict Swift 6 concurrency cannot model well.
-- The Accessibility grant is tied to code identity. Release and install builds
-  are ad-hoc signed so equivalent rebuilds keep the grant; a new binary may need
-  a re-toggle in System Settings.
+- The Accessibility grant is tied to code identity (`CFBundleIdentifier`
+  `dev.yarlson.vindu` and Designated Requirement). Release builds are signed
+  with Developer ID Application + Hardened Runtime so upgrades keep the grant;
+  local ad-hoc rebuilds of the same source tree keep it until the binary
+  identity changes.
 
 ## Testing and verification
 
