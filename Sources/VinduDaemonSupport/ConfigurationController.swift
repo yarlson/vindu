@@ -76,6 +76,16 @@ public final class ConfigurationController {
         }
     }
 
+    @discardableResult
+    public func save(_ snapshot: ConfigurationSnapshot) -> ConfigurationActivationResult {
+        lastLoadWroteCanonicalDefault = false
+        do {
+            return activate(try loader.save(snapshot, to: path))
+        } catch {
+            return reject(diagnostics(for: error), configurationOnly: activeSnapshot == nil)
+        }
+    }
+
     public func replaceRuntimeWarnings(_ warnings: [LocatedConfigDiagnostic]) {
         runtimeWarnings = warnings
     }

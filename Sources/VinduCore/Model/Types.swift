@@ -18,6 +18,15 @@ public struct ParseError: Error, Equatable, CustomStringConvertible, Expressible
 public enum Direction: String, CaseIterable, Equatable {
     case left = "l", right = "r", up = "u", down = "d"
 
+    public var configName: String {
+        switch self {
+        case .left: return "left"
+        case .right: return "right"
+        case .up: return "up"
+        case .down: return "down"
+        }
+    }
+
     public init?(parsing s: String) {
         switch s.lowercased() {
         case "l", "left": self = .left
@@ -115,6 +124,17 @@ public enum MonitorTarget: Equatable {
     public var text: String {
         switch self {
         case .direction(let d): return d.rawValue
+        case .id(let n): return String(n)
+        case .relative(let d): return d >= 0 ? "+\(d)" : "\(d)"
+        case .current: return "current"
+        case .name(let s): return s
+        }
+    }
+
+    /// Canonical TOML string representation (uses full direction names).
+    public var configText: String {
+        switch self {
+        case .direction(let d): return d.configName
         case .id(let n): return String(n)
         case .relative(let d): return d >= 0 ? "+\(d)" : "\(d)"
         case .current: return "current"

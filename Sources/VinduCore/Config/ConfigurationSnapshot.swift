@@ -35,19 +35,36 @@ public struct LayoutConfiguration: Equatable {
     public let outerGap: Double
     public let dwindle: DwindleConfiguration
     public let master: MasterConfiguration
+
+    public init(kind: LayoutKind,
+                innerGap: Double,
+                outerGap: Double,
+                dwindle: DwindleConfiguration,
+                master: MasterConfiguration) {
+        self.kind = kind
+        self.innerGap = innerGap
+        self.outerGap = outerGap
+        self.dwindle = dwindle
+        self.master = master
+    }
 }
 
 public struct DwindleConfiguration: Equatable {
-    public enum NewWindowPosition: String, Equatable {
+    public enum NewWindowPosition: String, CaseIterable, Equatable {
         case before, after
     }
 
     public let newWindowFraction: Double
     public let newWindowPosition: NewWindowPosition
+
+    public init(newWindowFraction: Double, newWindowPosition: NewWindowPosition) {
+        self.newWindowFraction = newWindowFraction
+        self.newWindowPosition = newWindowPosition
+    }
 }
 
 public struct MasterConfiguration: Equatable {
-    public enum NewWindowPosition: String, Equatable {
+    public enum NewWindowPosition: String, CaseIterable, Equatable {
         case primary
         case stackStart = "stack-start"
         case stackEnd = "stack-end"
@@ -56,16 +73,34 @@ public struct MasterConfiguration: Equatable {
     public let primaryFraction: Double
     public let primaryPosition: MasterOrientation
     public let newWindowPosition: NewWindowPosition
+
+    public init(primaryFraction: Double,
+                primaryPosition: MasterOrientation,
+                newWindowPosition: NewWindowPosition) {
+        self.primaryFraction = primaryFraction
+        self.primaryPosition = primaryPosition
+        self.newWindowPosition = newWindowPosition
+    }
 }
 
 public struct FocusConfiguration: Equatable {
     public let followsPointer: Bool
     public let allowAppActivation: Bool
+
+    public init(followsPointer: Bool, allowAppActivation: Bool) {
+        self.followsPointer = followsPointer
+        self.allowAppActivation = allowAppActivation
+    }
 }
 
 public struct WorkspacesConfiguration: Equatable {
     public let backAndForth: Bool
     public let assignments: [WorkspaceAssignment]
+
+    public init(backAndForth: Bool, assignments: [WorkspaceAssignment]) {
+        self.backAndForth = backAndForth
+        self.assignments = assignments
+    }
 }
 
 public struct WorkspaceAssignment: Equatable {
@@ -82,10 +117,22 @@ public struct UIConfiguration: Equatable {
     public let menuBar: MenuBarConfiguration
     public let focusBorder: FocusBorderConfiguration
     public let bar: NativeBarConfiguration
+
+    public init(menuBar: MenuBarConfiguration,
+                focusBorder: FocusBorderConfiguration,
+                bar: NativeBarConfiguration) {
+        self.menuBar = menuBar
+        self.focusBorder = focusBorder
+        self.bar = bar
+    }
 }
 
 public struct MenuBarConfiguration: Equatable {
     public let enabled: Bool
+
+    public init(enabled: Bool) {
+        self.enabled = enabled
+    }
 }
 
 public struct FocusBorderConfiguration: Equatable {
@@ -94,6 +141,18 @@ public struct FocusBorderConfiguration: Equatable {
     public let activeColors: [ConfigurationColor]
     public let activeAngle: Double
     public let modeColors: [ConfigurationColor]
+
+    public init(width: Double,
+                fallbackCornerRadius: Double,
+                activeColors: [ConfigurationColor],
+                activeAngle: Double,
+                modeColors: [ConfigurationColor]) {
+        self.width = width
+        self.fallbackCornerRadius = fallbackCornerRadius
+        self.activeColors = activeColors
+        self.activeAngle = activeAngle
+        self.modeColors = modeColors
+    }
 }
 
 public struct ConfigurationColor: Equatable {
@@ -108,6 +167,15 @@ public struct ConfigurationColor: Equatable {
         self.blue = blue
         self.alpha = alpha
     }
+
+    public var hexRGBA: String {
+        func byte(_ channel: Double) -> Int {
+            let clamped = min(max(channel.isFinite ? channel : 0, 0), 1)
+            return Int(lround(clamped * 255))
+        }
+        return String(format: "#%02x%02x%02x%02x",
+                      byte(red), byte(green), byte(blue), byte(alpha))
+    }
 }
 
 public struct NativeBarConfiguration: Equatable {
@@ -121,6 +189,28 @@ public struct NativeBarConfiguration: Equatable {
     public let workspaceAppIcon: NativeBarWorkspaceAppIcon?
     public let weather: NativeBarWeather?
     public let plugins: [String: NativeBarPlugin]
+
+    public init(enabled: Bool,
+                position: BarPosition,
+                height: BarHeight,
+                left: [NativeBarItem],
+                center: [NativeBarItem],
+                right: [NativeBarItem],
+                colors: NativeBarColors,
+                workspaceAppIcon: NativeBarWorkspaceAppIcon?,
+                weather: NativeBarWeather?,
+                plugins: [String: NativeBarPlugin]) {
+        self.enabled = enabled
+        self.position = position
+        self.height = height
+        self.left = left
+        self.center = center
+        self.right = right
+        self.colors = colors
+        self.workspaceAppIcon = workspaceAppIcon
+        self.weather = weather
+        self.plugins = plugins
+    }
 
     public var allItems: [NativeBarItem] {
         left + center + right
@@ -158,6 +248,30 @@ public enum NativeBarItem: Equatable, Hashable {
     case volume
     case weather
     case plugin(String)
+
+    public static let allBuiltins: [NativeBarItem] = [
+        .menus, .workspaces, .application, .layout, .windows, .pause, .mode,
+        .network, .battery, .volume, .keyboard, .weather, .date,
+    ]
+
+    public var configName: String {
+        switch self {
+        case .workspaces: return "workspaces"
+        case .application: return "application"
+        case .menus: return "menus"
+        case .pause: return "pause"
+        case .mode: return "mode"
+        case .layout: return "layout"
+        case .windows: return "windows"
+        case .date: return "date"
+        case .battery: return "battery"
+        case .network: return "network"
+        case .keyboard: return "keyboard"
+        case .volume: return "volume"
+        case .weather: return "weather"
+        case .plugin(let id): return "plugin:\(id)"
+        }
+    }
 }
 
 public struct NativeBarColors: Equatable {
@@ -165,17 +279,38 @@ public struct NativeBarColors: Equatable {
     public let foreground: ConfigurationColor
     public let inactive: ConfigurationColor
     public let active: ConfigurationColor
+
+    public init(background: ConfigurationColor,
+                foreground: ConfigurationColor,
+                inactive: ConfigurationColor,
+                active: ConfigurationColor) {
+        self.background = background
+        self.foreground = foreground
+        self.inactive = inactive
+        self.active = active
+    }
 }
 
 public struct NativeBarWorkspaceAppIcon: Equatable {
     public let opacity: Double
     public let scale: Double
+
+    public init(opacity: Double, scale: Double) {
+        self.opacity = opacity
+        self.scale = scale
+    }
 }
 
 public struct NativeBarWeather: Equatable {
     public let latitude: Double
     public let longitude: Double
     public let refreshMinutes: Int
+
+    public init(latitude: Double, longitude: Double, refreshMinutes: Int) {
+        self.latitude = latitude
+        self.longitude = longitude
+        self.refreshMinutes = refreshMinutes
+    }
 }
 
 public struct NativeBarPlugin: Equatable {
@@ -183,11 +318,26 @@ public struct NativeBarPlugin: Equatable {
     public let refreshSeconds: Int
     public let events: [String]
     public let timeoutMs: Int
+
+    public init(command: CommandSpec,
+                refreshSeconds: Int,
+                events: [String],
+                timeoutMs: Int) {
+        self.command = command
+        self.refreshSeconds = refreshSeconds
+        self.events = events
+        self.timeoutMs = timeoutMs
+    }
 }
 
 public struct KeyboardConfiguration: Equatable {
     public let bindings: [KeyboardBinding]
     public let pointerBindings: [PointerBinding]
+
+    public init(bindings: [KeyboardBinding], pointerBindings: [PointerBinding]) {
+        self.bindings = bindings
+        self.pointerBindings = pointerBindings
+    }
 
     public var modes: Set<String> {
         Set(bindings.map(\.mode)).union(["default"])
@@ -200,11 +350,28 @@ public struct KeyboardBinding: Equatable {
     public let edge: BindingEdge
     public let repeats: Bool
     public let action: ConfiguredAction
+
+    public init(mode: String,
+                chord: KeyChord,
+                edge: BindingEdge,
+                repeats: Bool,
+                action: ConfiguredAction) {
+        self.mode = mode
+        self.chord = chord
+        self.edge = edge
+        self.repeats = repeats
+        self.action = action
+    }
 }
 
 public struct KeyChord: Equatable, Hashable {
     public let modifiers: [KeyboardModifier]
     public let key: String
+
+    public init(modifiers: [KeyboardModifier], key: String) {
+        self.modifiers = modifiers
+        self.key = key
+    }
 
     public var text: String {
         (modifiers.map(\.rawValue) + [key]).joined(separator: "+")
@@ -299,6 +466,11 @@ public struct CommandSpec: Equatable {
     public let execution: Execution
     public let environment: [String: String]
 
+    public init(execution: Execution, environment: [String: String] = [:]) {
+        self.execution = execution
+        self.environment = environment
+    }
+
     public var argv: [String]? {
         guard case .run(let argv) = execution else { return nil }
         return argv
@@ -312,10 +484,18 @@ public struct CommandSpec: Equatable {
 
 public struct StartupConfiguration: Equatable {
     public let commands: [CommandSpec]
+
+    public init(commands: [CommandSpec]) {
+        self.commands = commands
+    }
 }
 
 public struct WindowsConfiguration: Equatable {
     public let rules: [NativeWindowRule]
+
+    public init(rules: [NativeWindowRule]) {
+        self.rules = rules
+    }
 }
 
 public struct NativeWindowRule: Equatable {

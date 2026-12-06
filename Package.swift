@@ -7,7 +7,7 @@ let lang: [SwiftSetting] = [.swiftLanguageMode(.v5)]
 
 let package = Package(
     name: "vindu",
-    platforms: [.macOS(.v13)],
+    platforms: [.macOS(.v15)],
     products: [
         .library(name: "VinduCore", targets: ["VinduCore"]),
         .executable(name: "vindud", targets: ["vindud"]),

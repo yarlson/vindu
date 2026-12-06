@@ -88,6 +88,23 @@ public struct NativeConfigurationFileLoader {
         try loadExisting(path: path, wroteDefault: false).snapshot
     }
 
+    /// Serializes a candidate snapshot, re-compiles it through the strict
+    /// compiler to guarantee schema validity, and atomically writes it to disk.
+    public func save(_ snapshot: ConfigurationSnapshot, to path: String) throws -> ConfigurationSnapshot {
+        let serialized = ConfigurationSerializer.serialize(snapshot)
+        let data = Data(serialized.utf8)
+        let validated = try compile(data, path: path)
+        do {
+            let directory = (path as NSString).deletingLastPathComponent
+            try fileManager.createDirectory(atPath: directory, withIntermediateDirectories: true)
+            try data.write(to: URL(fileURLWithPath: path), options: .atomic)
+        } catch {
+            throw NativeConfigurationLoadError.writeFailed(path: path,
+                                                           reason: error.localizedDescription)
+        }
+        return validated
+    }
+
     private func loadExisting(path: String, wroteDefault: Bool) throws -> NativeConfigurationLoad {
         guard fileManager.fileExists(atPath: path) else {
             throw NativeConfigurationLoadError.missing(path: path)

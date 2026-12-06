@@ -25,6 +25,14 @@ struct DefaultConfigurationTests {
         #expect(right?.action == .window(.workspace(.relative(1))))
     }
 
+    @Test func defaultConfigTemplateRoundTripsThroughSerializer() throws {
+        let original = try ConfigurationCompiler().compile(Data(defaultConfigTemplate.utf8)).get()
+        let serialized = ConfigurationSerializer.serialize(original)
+        let reparsed = try ConfigurationCompiler().compile(Data(serialized.utf8)).get()
+
+        #expect(reparsed == original)
+    }
+
     @Test func keyReleaseStaysConsumedAfterModeChange() throws {
         let snapshot: ConfigurationSnapshot
         switch ConfigurationCompiler().compile(Data(defaultConfigTemplate.utf8)) {
