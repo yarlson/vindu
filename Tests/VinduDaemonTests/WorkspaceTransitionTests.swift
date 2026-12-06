@@ -27,6 +27,35 @@ struct WorkspaceTransitionTests {
         #expect(backend.writes.last == .position(CGPoint(x: 1918, y: 1078)))
     }
 
+    @Test @MainActor func onlyAnEmptyWorkspaceFocusesTheDesktop() throws {
+        var desktopFocuses = 0
+        let manager = try startedTestWindowManager(configuration: "schema = 1\n", monitors: [Self.main],
+                                                   backend: GeometryBackendStub(frame: testWindowFrame),
+                                                   focusDesktop: { desktopFocuses += 1 })
+        manager.windowAppeared(testWindowSnapshot(42))
+
+        _ = manager.switchWorkspace(to: .id(2))
+        #expect(desktopFocuses == 1)
+
+        _ = manager.switchWorkspace(to: .id(1))
+        #expect(desktopFocuses == 1)
+    }
+
+    @Test @MainActor func finderFocusingItsStashedWindowDoesNotLeaveTheEmptyWorkspace() throws {
+        let manager = try startedTestWindowManager(configuration: """
+        schema = 1
+        [focus]
+        allow_app_activation = true
+        """, monitors: [Self.main], backend: GeometryBackendStub(frame: testWindowFrame))
+        manager.windowAppeared(testWindowSnapshot(42, bundleID: finderBundleIdentifier))
+        _ = manager.switchWorkspace(to: .id(2))
+
+        manager.windowFocused(42)
+
+        #expect(manager.activeWS[Self.main.id] == 2)
+        #expect(manager.focusedWindow == nil)
+    }
+
     @Test @MainActor func reselectingTheCurrentWorkspaceReturnsToThePrevious() throws {
         let manager = try startedTestWindowManager(configuration: """
         schema = 1

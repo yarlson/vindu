@@ -115,6 +115,7 @@ final class WindowManager {
     let broadcastEvent: (WMEvent) -> Void
     let runtimeWarningsChanged: ([LocatedConfigDiagnostic]) -> Void
     let quit: () -> Void
+    let focusDesktop: () -> Void
     /// Tiling suspended (`pause` dispatcher): no frame enforcement, non-pause
     /// chords pass through. Resume reasserts the grid.
     private(set) var paused = false
@@ -139,6 +140,7 @@ final class WindowManager {
     /// Last explicit switch gesture (⌘Tab, Dock click). Activations that
     /// follow one are user intent and may switch workspaces.
     private var lastUserGesture = 0.0
+    private var desktopFocusedAt = 0.0
 
     init(configuration: ConfigurationSnapshot,
          configPath: String,
@@ -146,6 +148,7 @@ final class WindowManager {
          broadcastEvent: @escaping (WMEvent) -> Void,
          runtimeWarningsChanged: @escaping ([LocatedConfigDiagnostic]) -> Void,
          quit: @escaping () -> Void,
+         focusDesktop: @escaping () -> Void,
          monitorMgr: MonitorManager = MonitorManager(),
          geometryBackend: WindowGeometryBackend? = nil) {
         self.monitorMgr = monitorMgr
@@ -156,6 +159,7 @@ final class WindowManager {
         self.broadcastEvent = broadcastEvent
         self.runtimeWarningsChanged = runtimeWarningsChanged
         self.quit = quit
+        self.focusDesktop = focusDesktop
         registry.onCreate = { [weak self] ws in self?.broadcast(.createworkspace(ws.name)) }
         registry.onDestroy = { [weak self] ws in self?.broadcast(.destroyworkspace(ws.name)) }
     }
@@ -485,6 +489,10 @@ final class WindowManager {
             focusWindow(id)
         } else {
             clearFocus()
+            // Otherwise the previous app keeps keyboard focus on its window,
+            // which is now stashed on another workspace.
+            desktopFocusedAt = CFAbsoluteTimeGetCurrent()
+            focusDesktop()
         }
     }
 
@@ -903,6 +911,12 @@ extension WindowManager: AXBridgeDelegate {
         // app-initiated focus steal, controlled by allowAppActivation.
         let ws = workspace(forID: state.workspace)
         if !isVisible(ws), !paused {
+            // Activating Finder for an empty workspace makes its last window
+            // key even when that window is stashed. That is not a switch.
+            if state.bundleID == finderBundleIdentifier,
+               CFAbsoluteTimeGetCurrent() - desktopFocusedAt < 1.0 {
+                return
+            }
             let isUserGesture = CFAbsoluteTimeGetCurrent() - lastUserGesture < 3.0
             guard isUserGesture || configuration.focus.allowAppActivation else { return }
             _ = switchWorkspace(to: ws.isSpecial

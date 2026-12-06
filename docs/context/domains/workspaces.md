@@ -20,7 +20,7 @@ macOS exposes no per-Space window membership without disabling SIP, so invisible
 
 - Hide = stash each window as a 2-pixel sliver at its monitor's bottom-right corner (pinned and native-fullscreen windows are skipped).
 - A stashed window that its app moves out of the stash position is stashed again. A position the app refuses is not retried until the window reports a different frame. Resume from pause stashes every hidden window again.
-- Show = re-arrange, which restores every frame, then focus the workspace's last-focused window.
+- Show = re-arrange, which restores every frame, then focus the workspace's last-focused window. A shown workspace with no window activates Finder, which owns the desktop, as macOS does on an empty Space. Otherwise the previous app would keep keyboard focus on its stashed window. If Finder has windows on other workspaces, macOS still makes one of them key while it stays stashed.
 - Pinned floating windows migrate into the incoming workspace on every switch.
 - Daemon shutdown first restores all stashed windows to reachable positions, stops owned services once, waits for active bar-plugin processes to be killed, reaped, and drained, and asks AppKit to terminate on the next main-queue turn.
 

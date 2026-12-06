@@ -40,7 +40,7 @@ information reports the observed frame.
 
 - Focus the WM initiates and managed focus the OS reports share one bookkeeping path (focused window, workspace lastFocused, focused monitor, history, events). Actual system focus is tracked separately for active-border eligibility, including auxiliary surfaces that never enter `WindowState`.
 - A new window is focused only when user-driven: its app is frontmost or nothing holds focus. Background spawns are managed but not focused. An appearance rule can select a workspace or monitor for the new window without changing existing windows on reload.
-- An OS focus event for a window on a hidden workspace switches there only if a user gesture happened within the last few seconds, or `focus.allow_app_activation` is true; otherwise it is a focus steal and is ignored.
+- An OS focus event for a window on a hidden workspace switches there only if a user gesture happened within the last few seconds, or `focus.allow_app_activation` is true; otherwise it is a focus steal and is ignored. A Finder window focused within one second of Vindu activating Finder for an empty workspace never switches.
 - Focus history (bounded) picks the next window after closes and minimizes; `focuscurrentorlast` uses it too.
 - `focus.follows_pointer = true` focuses from throttled mouse-move samples. This is best effort because focusing another app's window also activates that app and may raise it.
 
