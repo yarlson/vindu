@@ -7,6 +7,8 @@ import VinduCore
 final class StatusItem: NSObject {
     var onPauseToggle: (() -> Void)?
     var onShowKeybindings: (() -> Void)?
+    var onOpenSettings: (() -> Void)?
+    var onOpenOnboarding: (() -> Void)?
     var onOpenConfig: (() -> Void)?
     var onQuit: (() -> Void)?
 
@@ -55,22 +57,30 @@ final class StatusItem: NSObject {
 
         let pause = addItem(to: menu, title: "Pause Tiling", action: #selector(pauseClicked))
         pauseMenuItem = pause
+        addItem(to: menu, title: "Settings…", action: #selector(settingsClicked), keyEquivalent: ",")
+        addItem(to: menu, title: "Setup Assistant…", action: #selector(onboardingClicked))
+        menu.addItem(.separator())
         addItem(to: menu, title: "Keybindings…", action: #selector(keybindingsClicked))
         addItem(to: menu, title: "Open Config File", action: #selector(configClicked))
         menu.addItem(.separator())
-        addItem(to: menu, title: "Quit vindu", action: #selector(quitClicked))
+        addItem(to: menu, title: "Quit Vindu", action: #selector(quitClicked), keyEquivalent: "q")
         return menu
     }
 
     @discardableResult
-    private func addItem(to menu: NSMenu, title: String, action: Selector) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+    private func addItem(to menu: NSMenu,
+                         title: String,
+                         action: Selector,
+                         keyEquivalent: String = "") -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: keyEquivalent)
         item.target = self
         menu.addItem(item)
         return item
     }
 
     @objc private func pauseClicked() { onPauseToggle?() }
+    @objc private func settingsClicked() { onOpenSettings?() }
+    @objc private func onboardingClicked() { onOpenOnboarding?() }
     @objc private func keybindingsClicked() { onShowKeybindings?() }
     @objc private func configClicked() { onOpenConfig?() }
     @objc private func quitClicked() { onQuit?() }

@@ -8,6 +8,10 @@ enum DaemonStartResult: Equatable {
 }
 
 final class DaemonCoordinator {
+    var onStateChanged: (() -> Void)?
+    var onOpenSettings: (() -> Void)?
+    var onOpenOnboarding: (() -> Void)?
+
     private let controller: ConfigurationController
     private let usesDefaultPath: Bool
     private let requestAccessibility: () -> Void
@@ -20,6 +24,7 @@ final class DaemonCoordinator {
     private var accessibilityGranted = false
     private var shuttingDown = false
     private var wroteCanonicalDefault = false
+    private(set) var lastStartFailedDueToRunningInstance = false
 
     init(configPath: String,
          usesDefaultPath: Bool,
@@ -32,8 +37,17 @@ final class DaemonCoordinator {
     }
 
     var configPath: String { controller.path }
+    var activeSnapshot: ConfigurationSnapshot? { controller.activeSnapshot }
+    var currentStatus: ConfigStatus { controller.status(daemonState: daemonState) }
+    var isRunning: Bool { windowManager != nil }
+    var isWaitingForAccessibility: Bool { windowManager == nil && controller.activeSnapshot != nil }
+    var wroteCanonicalDefaultConfig: Bool { wroteCanonicalDefault }
+    var connectedMonitorNames: [String] {
+        windowManager?.monitorMgr.monitors.map(\.name) ?? []
+    }
 
     func start() -> DaemonStartResult {
+        lastStartFailedDueToRunningInstance = false
         do {
             let eventBroadcaster = EventBroadcaster(path: VinduPaths.eventSocketPath)
             try eventBroadcaster.start()
@@ -45,6 +59,9 @@ final class DaemonCoordinator {
             try server.start()
             ipc = server
         } catch {
+            if case SecureSocketError.alreadyRunning = error {
+                lastStartFailedDueToRunningInstance = true
+            }
             log("\(error)")
             stopControlPlane()
             return .failed(exitStatus: Self.startupExitStatus(for: error))
@@ -77,6 +94,14 @@ final class DaemonCoordinator {
         guard !shuttingDown else { return }
         accessibilityGranted = true
         startWindowManagerIfReady()
+        onStateChanged?()
+    }
+
+    @discardableResult
+    func saveConfiguration(_ snapshot: ConfigurationSnapshot) -> ConfigurationActivationResult {
+        let result = controller.save(snapshot)
+        handleActivation(result)
+        return result
     }
 
     func shutdown() {
@@ -112,6 +137,7 @@ final class DaemonCoordinator {
         case .rejected(let diagnostics):
             report(diagnostics)
         }
+        onStateChanged?()
     }
 
     private func requestAccessibilityIfNeeded() {
@@ -131,12 +157,16 @@ final class DaemonCoordinator {
             broadcastEvent: { [weak self] event in self?.events?.broadcast(event) },
             runtimeWarningsChanged: { [weak self] warnings in
                 self?.controller.replaceRuntimeWarnings(warnings)
+                self?.onStateChanged?()
             },
             quit: { [weak self] in self?.shutdown() },
-            focusDesktop: activateFinder
+            focusDesktop: activateFinder,
+            openSettings: { [weak self] in self?.onOpenSettings?() },
+            openOnboarding: { [weak self] in self?.onOpenOnboarding?() }
         )
         windowManager = manager
         manager.bootstrap()
+        onStateChanged?()
     }
 
     @discardableResult
