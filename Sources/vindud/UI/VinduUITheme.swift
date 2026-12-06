@@ -12,16 +12,24 @@ struct VinduSurfaceCardModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             content
                 .glassEffect(.regular, in: shape)
         } else {
-            content
-                .background(.regularMaterial, in: shape)
-                .overlay(
-                    shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-                )
+            fallbackSurface(content, shape: shape)
         }
+        #else
+        fallbackSurface(content, shape: shape)
+        #endif
+    }
+
+    private func fallbackSurface(_ content: Content, shape: RoundedRectangle) -> some View {
+        content
+            .background(.regularMaterial, in: shape)
+            .overlay(
+                shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+            )
     }
 }
 
