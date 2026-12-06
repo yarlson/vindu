@@ -39,12 +39,18 @@ final class OnboardingModel {
     var cliStatus: CLISymlinkStatus
     var selectedLayout: LayoutKind {
         didSet {
-            if !suppressPreferenceTracking { userModifiedPreferences = true }
+            if !suppressPreferenceTracking {
+                userModifiedPreferences = true
+                applyLivePreferences()
+            }
         }
     }
     var enableDesktopBar: Bool {
         didSet {
-            if !suppressPreferenceTracking { userModifiedPreferences = true }
+            if !suppressPreferenceTracking {
+                userModifiedPreferences = true
+                applyLivePreferences()
+            }
         }
     }
     var statusMessage: String?
@@ -278,6 +284,15 @@ final class OnboardingModel {
             selectStep(.welcome)
         case .setup:
             selectStep(.permissions)
+        }
+    }
+
+    private func applyLivePreferences() {
+        let diagnostics = applyInitialPreferencesAction(selectedLayout, enableDesktopBar)
+        if !diagnostics.isEmpty {
+            errorMessage = diagnostics.map(\.message).joined(separator: "; ")
+        } else {
+            errorMessage = nil
         }
     }
 

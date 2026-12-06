@@ -88,11 +88,8 @@ struct OnboardingView: View {
 
     private var stepHeader: some View {
         HStack(spacing: 12) {
-            HStack(spacing: 8) {
-                Image(systemName: "rectangle.split.2x1.fill")
-                    .font(.title2.weight(.semibold))
-                    .foregroundStyle(.tint)
-                    .symbolEffect(.bounce, value: model.step)
+            HStack(spacing: 10) {
+                VinduBrandIcon(size: 32)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Vindu")
                         .font(.headline)
@@ -308,35 +305,25 @@ struct OnboardingView: View {
                                  subtitle: "One primary pane alongside a vertical stack")
             }
 
-            VStack(spacing: 10) {
-                Toggle(isOn: $model.enableDesktopBar) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Enable Desktop Bar")
-                            .font(.subheadline.weight(.semibold))
-                        Text("Show app menus, layout, workspaces, and system indicators at the top edge.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .toggleStyle(.switch)
+            VStack(alignment: .leading, spacing: 10) {
+                VinduToggleRow(
+                    title: "Enable Desktop Bar",
+                    subtitle: "Show app menus, layout, workspaces, and system indicators at the top edge.",
+                    isOn: $model.enableDesktopBar
+                )
 
                 Divider()
 
-                HStack {
-                    Toggle(isOn: Binding(
-                        get: { model.isLoginItemEnabled },
-                        set: { model.setLoginItemEnabled($0) }
-                    )) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Start Vindu at Login")
-                                .font(.subheadline.weight(.semibold))
-                            Text(loginItemSubtitle)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .toggleStyle(.switch)
-                    .disabled(model.loginItemStatus == .unavailable)
+                HStack(alignment: .center, spacing: 12) {
+                    VinduToggleRow(
+                        title: "Start Vindu at Login",
+                        subtitle: loginItemSubtitle,
+                        isOn: Binding(
+                            get: { model.isLoginItemEnabled },
+                            set: { model.setLoginItemEnabled($0) }
+                        ),
+                        disabled: model.loginItemStatus == .unavailable
+                    )
 
                     if model.loginItemStatus == .requiresApproval {
                         Button("Approve…") {
@@ -349,7 +336,7 @@ struct OnboardingView: View {
 
                 if case .notInstalled(let path) = model.cliStatus {
                     Divider()
-                    HStack {
+                    HStack(alignment: .center, spacing: 12) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Install `vinductl` CLI")
                                 .font(.subheadline.weight(.semibold))
@@ -357,7 +344,8 @@ struct OnboardingView: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
-                        Spacer()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
                         Button("Install CLI") {
                             model.installCLISymlink()
                         }

@@ -12,6 +12,19 @@ private final class SettingsStubLoginItem: LoginItemManaging {
     func openSystemSettings() {}
 }
 
+private final class SettingsStubSystemChrome: SystemChromeManaging {
+    var isSystemMenuBarAutoHidden = false
+    var isDockAutoHidden = false
+
+    func setSystemMenuBarAutoHidden(_ hidden: Bool) {
+        isSystemMenuBarAutoHidden = hidden
+    }
+
+    func setDockAutoHidden(_ hidden: Bool) {
+        isDockAutoHidden = hidden
+    }
+}
+
 @MainActor
 struct SettingsModelTests {
     private func makeSnapshot(_ toml: String = "schema = 1\n") throws -> ConfigurationSnapshot {
@@ -33,6 +46,7 @@ struct SettingsModelTests {
             connectedMonitors: ["Built-in Retina Display", "Studio Display"],
             runningApps: [RunningAppSummary(name: "Finder", bundleID: "com.apple.finder")],
             loginItemManager: SettingsStubLoginItem(),
+            systemChromeManager: SettingsStubSystemChrome(),
             legacyServiceManager: LegacyServiceManager(homeDirectory: "/nonexistent-vindu-home") { _, _ in 0 },
             bundledCLIPath: { nil },
             checkAccessibility: { true },
@@ -120,11 +134,13 @@ struct SettingsModelTests {
             rejectedDiagnostics: [LocatedConfigDiagnostic(file: "/tmp/vindu.toml", message: "invalid TOML")],
             runtimeWarnings: []
         )
+        let stubChrome = SettingsStubSystemChrome()
         let model = SettingsModel(
             snapshot: try makeSnapshot(),
             configPath: "/tmp/vindu.toml",
             status: brokenStatus,
             loginItemManager: SettingsStubLoginItem(),
+            systemChromeManager: stubChrome,
             legacyServiceManager: LegacyServiceManager(homeDirectory: "/nonexistent-vindu-home") { _, _ in 0 },
             bundledCLIPath: { nil },
             checkAccessibility: { true },
@@ -138,6 +154,14 @@ struct SettingsModelTests {
         model.setBackAndForth(false)
         #expect(saveCount == 0)
         #expect(model.errorMessage != nil)
+
+        // System chrome toggles update macOS menu bar & Dock preferences cleanly.
+        model.setSystemMenuBarAutoHidden(true)
+        model.setDockAutoHidden(true)
+        #expect(model.systemMenuBarAutoHidden)
+        #expect(model.dockAutoHidden)
+        #expect(stubChrome.isSystemMenuBarAutoHidden)
+        #expect(stubChrome.isDockAutoHidden)
 
         // Pattern NSColor has no RGB components; conversion must not throw.
         let pattern = NSColor(patternImage: NSImage(size: NSSize(width: 2, height: 2)))

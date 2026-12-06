@@ -39,6 +39,96 @@ extension View {
     }
 }
 
+/// Vector SwiftUI version of Vindu's 3-pane squircle app icon so Onboarding
+/// matches the macOS AppIcon 1:1 even in dev builds.
+struct VinduBrandIcon: View {
+    var size: CGFloat = 34
+
+    var body: some View {
+        let corner = size * 0.24
+        let pad = size * 0.16
+        let gap = size * 0.06
+        let tileRadius = max(2, size * 0.09)
+
+        ZStack {
+            RoundedRectangle(cornerRadius: corner, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.05, green: 0.07, blue: 0.13),
+                            Color(red: 0.09, green: 0.14, blue: 0.22),
+                            Color(red: 0.04, green: 0.17, blue: 0.22),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+
+            HStack(spacing: gap) {
+                RoundedRectangle(cornerRadius: tileRadius, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color(red: 0.20, green: 0.80, blue: 1.0),
+                                Color(red: 0.0, green: 0.96, blue: 0.62),
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                VStack(spacing: gap) {
+                    RoundedRectangle(cornerRadius: tileRadius, style: .continuous)
+                        .fill(Color.white.opacity(0.16))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: tileRadius, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.75)
+                        )
+                    RoundedRectangle(cornerRadius: tileRadius, style: .continuous)
+                        .fill(Color(red: 0.0, green: 0.95, blue: 0.65).opacity(0.20))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: tileRadius, style: .continuous)
+                                .strokeBorder(Color(red: 0.25, green: 1.0, blue: 0.72).opacity(0.42), lineWidth: 0.75)
+                        )
+                }
+            }
+            .padding(pad)
+        }
+        .frame(width: size, height: size)
+        .overlay(
+            RoundedRectangle(cornerRadius: corner, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75)
+        )
+    }
+}
+
+/// Full-width left-aligned label + trailing switch row for Onboarding and Settings.
+struct VinduToggleRow: View {
+    let title: String
+    var subtitle: String? = nil
+    @Binding var isOn: Bool
+    var disabled: Bool = false
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Toggle("", isOn: $isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .disabled(disabled)
+        }
+    }
+}
+
 extension ConfigurationColor {
     var swiftUIColor: Color {
         Color(.sRGB, red: red, green: green, blue: blue, opacity: alpha)

@@ -15,6 +15,7 @@ struct BarSettingsView: View {
                 dragDropDesignerCard
                 appearanceCard
                 workspaceIconCard
+                systemChromeCard
                 if let weather = bar.weather {
                     weatherCard(weather)
                 }
@@ -357,25 +358,25 @@ struct BarSettingsView: View {
     private var workspaceIconCard: some View {
         let icon = bar.workspaceAppIcon
         return VStack(alignment: .leading, spacing: 12) {
-            Toggle(isOn: Binding(
-                get: { icon != nil },
-                set: { enabled in
-                    model.updateBar { current in
-                        NativeBarConfiguration(
-                            enabled: current.enabled, position: current.position, height: current.height,
-                            left: current.left, center: current.center, right: current.right,
-                            colors: current.colors,
-                            workspaceAppIcon: enabled ? NativeBarWorkspaceAppIcon(opacity: 0.35, scale: 1.0) : nil,
-                            weather: current.weather,
-                            plugins: current.plugins
-                        )
+            VinduToggleRow(
+                title: "Workspace Pill App Icons",
+                subtitle: "Draw each workspace's representative app icon behind its pill label.",
+                isOn: Binding(
+                    get: { icon != nil },
+                    set: { enabled in
+                        model.updateBar { current in
+                            NativeBarConfiguration(
+                                enabled: current.enabled, position: current.position, height: current.height,
+                                left: current.left, center: current.center, right: current.right,
+                                colors: current.colors,
+                                workspaceAppIcon: enabled ? NativeBarWorkspaceAppIcon(opacity: 0.35, scale: 1.0) : nil,
+                                weather: current.weather,
+                                plugins: current.plugins
+                            )
+                        }
                     }
-                }
-            )) {
-                Label("Workspace Pill App Icons", systemImage: "app.badge.fill")
-                    .font(.headline)
-            }
-            .toggleStyle(.switch)
+                )
+            )
 
             if let icon {
                 HStack(spacing: 20) {
@@ -419,6 +420,35 @@ struct BarSettingsView: View {
                 plugins: current.plugins
             )
         }
+    }
+
+    private var systemChromeCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("macOS Menu Bar & Dock", systemImage: "menubar.dock.rectangle")
+                .font(.headline)
+
+            VinduToggleRow(
+                title: "Auto-Hide macOS Menu Bar",
+                subtitle: "Hides the system menu bar so Vindu's top desktop bar sits cleanly at the display edge.",
+                isOn: Binding(
+                    get: { model.systemMenuBarAutoHidden },
+                    set: { model.setSystemMenuBarAutoHidden($0) }
+                )
+            )
+
+            Divider()
+
+            VinduToggleRow(
+                title: "Auto-Hide macOS Dock",
+                subtitle: "Automatically hides the Dock for full-height tiling (restarts Dock to apply).",
+                isOn: Binding(
+                    get: { model.dockAutoHidden },
+                    set: { model.setDockAutoHidden($0) }
+                )
+            )
+        }
+        .padding(16)
+        .vinduSurfaceCard()
     }
 
     private func weatherCard(_ weather: NativeBarWeather) -> some View {

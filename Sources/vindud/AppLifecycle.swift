@@ -63,6 +63,73 @@ struct LoginItemManager: LoginItemManaging {
     }
 }
 
+protocol SystemChromeManaging {
+    var isSystemMenuBarAutoHidden: Bool { get }
+    var isDockAutoHidden: Bool { get }
+    func setSystemMenuBarAutoHidden(_ hidden: Bool)
+    func setDockAutoHidden(_ hidden: Bool)
+}
+
+/// Reads and toggles macOS system menu bar (`_HIHideMenuBar`) and Dock
+/// (`com.apple.dock autohide`) auto-hiding without requiring Automation
+/// permissions or private framework links.
+struct SystemChromeManager: SystemChromeManaging {
+    private static let dockDomain = "com.apple.dock" as CFString
+    private static let menuBarKey = "_HIHideMenuBar" as CFString
+    private static let dockAutoHideKey = "autohide" as CFString
+    private static let menuBarChangedNotification = CFNotificationName(
+        "AppleInterfaceMenuBarHidingChangedNotification" as CFString
+    )
+
+    var isSystemMenuBarAutoHidden: Bool {
+        CFPreferencesAppSynchronize(kCFPreferencesAnyApplication)
+        return CFPreferencesCopyAppValue(Self.menuBarKey, kCFPreferencesAnyApplication) as? Bool ?? false
+    }
+
+    var isDockAutoHidden: Bool {
+        CFPreferencesAppSynchronize(Self.dockDomain)
+        return CFPreferencesCopyAppValue(Self.dockAutoHideKey, Self.dockDomain) as? Bool ?? false
+    }
+
+    func setSystemMenuBarAutoHidden(_ hidden: Bool) {
+        CFPreferencesSetValue(Self.menuBarKey,
+                              hidden ? kCFBooleanTrue : kCFBooleanFalse,
+                              kCFPreferencesAnyApplication,
+                              kCFPreferencesCurrentUser,
+                              kCFPreferencesAnyHost)
+        CFPreferencesSynchronize(kCFPreferencesAnyApplication,
+                                 kCFPreferencesCurrentUser,
+                                 kCFPreferencesAnyHost)
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDistributedCenter(),
+            Self.menuBarChangedNotification,
+            nil,
+            nil,
+            true
+        )
+    }
+
+    func setDockAutoHidden(_ hidden: Bool) {
+        CFPreferencesSetValue(Self.dockAutoHideKey,
+                              hidden ? kCFBooleanTrue : kCFBooleanFalse,
+                              Self.dockDomain,
+                              kCFPreferencesCurrentUser,
+                              kCFPreferencesAnyHost)
+        CFPreferencesSynchronize(Self.dockDomain,
+                                 kCFPreferencesCurrentUser,
+                                 kCFPreferencesAnyHost)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
+            process.arguments = ["Dock"]
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try? process.run()
+            process.waitUntilExit()
+        }
+    }
+}
+
 /// Manages `NSApp.activationPolicy` so Vindu stays out of the Dock and ⌘Tab
 /// during daily tiling, yet behaves like a normal macOS app whenever the
 /// Onboarding or Settings window is open.

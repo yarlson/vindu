@@ -161,12 +161,15 @@ final class SettingsModel {
     var loginItemStatus: LoginItemStatus
     var cliStatus: CLISymlinkStatus
     var legacyAgents: [LegacyLaunchAgent]
+    var systemMenuBarAutoHidden: Bool
+    var dockAutoHidden: Bool
     var errorMessage: String?
     var statusMessage: String?
 
     private let saveHandler: (ConfigurationSnapshot) -> ConfigurationActivationResult
     private let resetHandler: () -> ConfigurationActivationResult
     private let loginItemManager: LoginItemManaging
+    private let systemChromeManager: SystemChromeManaging
     private let cliInstaller: CLISymlinkInstaller
     private let legacyServiceManager: LegacyServiceManager
     private let bundledCLIPath: () -> String?
@@ -182,6 +185,7 @@ final class SettingsModel {
          connectedMonitors: [String] = [],
          runningApps: [RunningAppSummary] = [],
          loginItemManager: LoginItemManaging = LoginItemManager(),
+         systemChromeManager: SystemChromeManaging = SystemChromeManager(),
          cliInstaller: CLISymlinkInstaller = CLISymlinkInstaller(),
          legacyServiceManager: LegacyServiceManager = LegacyServiceManager(),
          bundledCLIPath: @escaping () -> String? = { CLISymlinkInstaller.bundledCLIPath() },
@@ -200,6 +204,7 @@ final class SettingsModel {
         self.connectedMonitors = connectedMonitors
         self.runningApps = runningApps
         self.loginItemManager = loginItemManager
+        self.systemChromeManager = systemChromeManager
         self.cliInstaller = cliInstaller
         self.legacyServiceManager = legacyServiceManager
         self.bundledCLIPath = bundledCLIPath
@@ -215,6 +220,8 @@ final class SettingsModel {
         self.loginItemStatus = loginItemManager.status
         self.cliStatus = cliInstaller.status(bundledCLIPath: bundledCLIPath())
         self.legacyAgents = legacyServiceManager.detectInstalledAgents()
+        self.systemMenuBarAutoHidden = systemChromeManager.isSystemMenuBarAutoHidden
+        self.dockAutoHidden = systemChromeManager.isDockAutoHidden
     }
 
     var isReadOnlyConfigurationOnly: Bool {
@@ -235,6 +242,8 @@ final class SettingsModel {
         self.loginItemStatus = loginItemManager.status
         self.cliStatus = cliInstaller.status(bundledCLIPath: bundledCLIPath())
         self.legacyAgents = legacyServiceManager.detectInstalledAgents()
+        self.systemMenuBarAutoHidden = systemChromeManager.isSystemMenuBarAutoHidden
+        self.dockAutoHidden = systemChromeManager.isDockAutoHidden
     }
 
     // MARK: - Bar zone drag and drop
@@ -489,6 +498,16 @@ final class SettingsModel {
 
     func openLoginItemsSettings() {
         loginItemManager.openSystemSettings()
+    }
+
+    func setSystemMenuBarAutoHidden(_ hidden: Bool) {
+        systemChromeManager.setSystemMenuBarAutoHidden(hidden)
+        systemMenuBarAutoHidden = hidden
+    }
+
+    func setDockAutoHidden(_ hidden: Bool) {
+        systemChromeManager.setDockAutoHidden(hidden)
+        dockAutoHidden = hidden
     }
 
     func installCLISymlink() {

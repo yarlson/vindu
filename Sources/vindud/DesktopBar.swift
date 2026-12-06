@@ -116,6 +116,7 @@ final class DesktopBar {
         panel.hasShadow = false
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panels[id] = panel
         return panel

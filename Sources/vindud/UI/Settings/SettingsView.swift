@@ -338,14 +338,14 @@ struct WorkspacesSettingsView: View {
                     .font(.title2.bold())
 
                 VStack(alignment: .leading, spacing: 10) {
-                    Toggle("Back-and-Forth Switching", isOn: Binding(
-                        get: { model.snapshot.workspaces.backAndForth },
-                        set: { model.setBackAndForth($0) }
-                    ))
-                    .toggleStyle(.switch)
-                    Text("Reselecting the active workspace returns to the previous workspace.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    VinduToggleRow(
+                        title: "Back-and-Forth Switching",
+                        subtitle: "Reselecting the active workspace returns to the previous workspace.",
+                        isOn: Binding(
+                            get: { model.snapshot.workspaces.backAndForth },
+                            set: { model.setBackAndForth($0) }
+                        )
+                    )
                 }
                 .padding(16)
                 .vinduSurfaceCard()
@@ -697,17 +697,25 @@ struct ShortcutsSettingsView: View {
                 .buttonStyle(.bordered)
             }
 
-            VStack(spacing: 10) {
-                Toggle("Focus Follows Pointer", isOn: Binding(
-                    get: { model.snapshot.focus.followsPointer },
-                    set: { model.updateFocus(followsPointer: $0) }
-                ))
-                Toggle("Allow Off-Workspace App Activation to Switch Workspaces", isOn: Binding(
-                    get: { model.snapshot.focus.allowAppActivation },
-                    set: { model.updateFocus(allowAppActivation: $0) }
-                ))
+            VStack(alignment: .leading, spacing: 10) {
+                VinduToggleRow(
+                    title: "Focus Follows Pointer",
+                    subtitle: "Moves window focus under the pointer as you move the mouse.",
+                    isOn: Binding(
+                        get: { model.snapshot.focus.followsPointer },
+                        set: { model.updateFocus(followsPointer: $0) }
+                    )
+                )
+                Divider()
+                VinduToggleRow(
+                    title: "Allow Off-Workspace App Activation",
+                    subtitle: "Lets activating an app on another workspace switch to that workspace.",
+                    isOn: Binding(
+                        get: { model.snapshot.focus.allowAppActivation },
+                        set: { model.updateFocus(allowAppActivation: $0) }
+                    )
+                )
             }
-            .toggleStyle(.switch)
             .padding(14)
             .vinduSurfaceCard()
 
@@ -761,7 +769,7 @@ struct GeneralSettingsView: View {
                 Text("General & System")
                     .font(.title2.bold())
 
-                VStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         Label("Accessibility Permission",
                               systemImage: model.accessibilityGranted ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
@@ -774,13 +782,16 @@ struct GeneralSettingsView: View {
 
                     Divider()
 
-                    HStack {
-                        Toggle("Start Vindu at Login", isOn: Binding(
-                            get: { model.loginItemStatus == .enabled },
-                            set: { model.setLoginItemEnabled($0) }
-                        ))
-                        .toggleStyle(.switch)
-                        .disabled(model.loginItemStatus == .unavailable)
+                    HStack(alignment: .center, spacing: 12) {
+                        VinduToggleRow(
+                            title: "Start Vindu at Login",
+                            subtitle: "Uses native macOS Login Items (SMAppService).",
+                            isOn: Binding(
+                                get: { model.loginItemStatus == .enabled },
+                                set: { model.setLoginItemEnabled($0) }
+                            ),
+                            disabled: model.loginItemStatus == .unavailable
+                        )
 
                         if model.loginItemStatus == .requiresApproval {
                             Button("Approve in System Settings…") {
@@ -791,11 +802,14 @@ struct GeneralSettingsView: View {
 
                     Divider()
 
-                    Toggle("Show Menu Bar Icon", isOn: Binding(
-                        get: { model.snapshot.ui.menuBar.enabled },
-                        set: { model.setMenuBarEnabled($0) }
-                    ))
-                    .toggleStyle(.switch)
+                    VinduToggleRow(
+                        title: "Show Menu Bar Icon",
+                        subtitle: "Displays Vindu's status icon in the macOS menu bar.",
+                        isOn: Binding(
+                            get: { model.snapshot.ui.menuBar.enabled },
+                            set: { model.setMenuBarEnabled($0) }
+                        )
+                    )
 
                     if !model.legacyAgents.isEmpty {
                         Divider()
@@ -810,6 +824,33 @@ struct GeneralSettingsView: View {
                             .buttonStyle(.borderedProminent)
                         }
                     }
+                }
+                .padding(16)
+                .vinduSurfaceCard()
+
+                VStack(alignment: .leading, spacing: 12) {
+                    Label("macOS Menu Bar & Dock", systemImage: "menubar.dock.rectangle")
+                        .font(.headline)
+
+                    VinduToggleRow(
+                        title: "Auto-Hide macOS Menu Bar",
+                        subtitle: "Hides the system menu bar immediately across displays.",
+                        isOn: Binding(
+                            get: { model.systemMenuBarAutoHidden },
+                            set: { model.setSystemMenuBarAutoHidden($0) }
+                        )
+                    )
+
+                    Divider()
+
+                    VinduToggleRow(
+                        title: "Auto-Hide macOS Dock",
+                        subtitle: "Automatically hides the Dock (restarts Dock to apply).",
+                        isOn: Binding(
+                            get: { model.dockAutoHidden },
+                            set: { model.setDockAutoHidden($0) }
+                        )
+                    )
                 }
                 .padding(16)
                 .vinduSurfaceCard()

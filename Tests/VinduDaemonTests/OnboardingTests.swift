@@ -113,8 +113,13 @@ struct OnboardingTests {
         // Sync before user edits updates preferences without flagging user modification.
         model.syncInitialPreferencesIfUnmodified(layout: .master, barEnabled: false)
         #expect(model.selectedLayout == .master)
+        #expect(appliedBar == nil)
 
+        // Flipping enableDesktopBar applies immediately (not only on Finish).
         model.enableDesktopBar = true
+        #expect(appliedLayout == .master)
+        #expect(appliedBar == true)
+
         model.syncInitialPreferencesIfUnmodified(layout: .dwindle, barEnabled: false)
         #expect(model.selectedLayout == .master)
         #expect(model.enableDesktopBar == true)
@@ -134,5 +139,9 @@ struct OnboardingTests {
         #expect(appliedBar == true)
         #expect(markedCompleted)
         #expect(finished)
+
+        let statusIcon = StatusItem.makeStatusIcon()
+        #expect(statusIcon.isTemplate)
+        #expect(statusIcon.size == NSSize(width: 18, height: 15))
     }
 }
