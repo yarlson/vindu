@@ -78,7 +78,7 @@ The pause action (default `option+shift+p`) suspends all enforcement: arrangemen
 
 ## Menu bar, onboarding, settings, and cheat sheet
 
-A status item (hidden with `ui.menu_bar.enabled = false`) shows daemon presence, dims while paused, and offers pause or resume, Settings (`⌘,`), Setup Assistant, the keybinding sheet, opening the selected config file, and quit. `WindowPresentationController` switches `NSApp.activationPolicy` from `.accessory` to `.regular` only while Onboarding or Settings is open, returning to `.accessory` when all normal windows close. The sheet is a click-to-dismiss view rendered from the active typed bindings through `BindDisplay` in VinduCore. It uses macOS modifier symbols and plain action labels; digit runs collapse to `1...9`. It appears automatically after Vindu writes the first native config, and large configurations scroll inside the monitor bounds.
+A status item (hidden with `ui.menu_bar.enabled = false`) shows daemon presence, dims while paused, and offers pause or resume, Settings (`⌘,`), the keybinding sheet, opening the selected config file, and quit. `WindowPresentationController` switches `NSApp.activationPolicy` from `.accessory` to `.regular` only while Onboarding or Settings is open, returning to `.accessory` when all normal windows close. The sheet is a click-to-dismiss view rendered from the active typed bindings through `BindDisplay` in VinduCore. It uses macOS modifier symbols and plain action labels; digit runs collapse to `1...9`. It appears automatically after Vindu writes the first native config, and large configurations scroll inside the monitor bounds.
 
 ## Desktop bar
 

@@ -117,7 +117,6 @@ final class WindowManager {
     let quit: () -> Void
     let focusDesktop: () -> Void
     let openSettings: () -> Void
-    let openOnboarding: () -> Void
     /// Tiling suspended (`pause` dispatcher): no frame enforcement, non-pause
     /// chords pass through. Resume reasserts the grid.
     private(set) var paused = false
@@ -152,7 +151,6 @@ final class WindowManager {
          quit: @escaping () -> Void,
          focusDesktop: @escaping () -> Void,
          openSettings: @escaping () -> Void = {},
-         openOnboarding: @escaping () -> Void = {},
          monitorMgr: MonitorManager = MonitorManager(),
          geometryBackend: WindowGeometryBackend? = nil) {
         self.monitorMgr = monitorMgr
@@ -165,7 +163,6 @@ final class WindowManager {
         self.quit = quit
         self.focusDesktop = focusDesktop
         self.openSettings = openSettings
-        self.openOnboarding = openOnboarding
         registry.onCreate = { [weak self] ws in self?.broadcast(.createworkspace(ws.name)) }
         registry.onDestroy = { [weak self] ws in self?.broadcast(.destroyworkspace(ws.name)) }
     }
@@ -196,7 +193,6 @@ final class WindowManager {
 
         statusItem.onPauseToggle = { [weak self] in _ = self?.dispatch(.pause(.toggle)) }
         statusItem.onOpenSettings = { [weak self] in self?.openSettings() }
-        statusItem.onOpenOnboarding = { [weak self] in self?.openOnboarding() }
         statusItem.onShowKeybindings = { [weak self] in self?.toggleCheatSheet() }
         statusItem.onOpenConfig = { [weak self] in
             guard let self else { return }

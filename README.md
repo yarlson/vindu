@@ -50,8 +50,8 @@ Try these actions:
 Open **Settings…** (`⌘,`) from the menu bar item to drag and drop desktop bar
 zones, assign workspaces to displays, reorder window rules, and preview layouts
 live—changes validate and write back to `~/.config/vindu/vindu.toml`. The menu
-bar item also reopens the Setup Assistant or keybinding sheet, pauses tiling
-(`alt + shift + p`), opens the raw config file, or quits.
+bar item also opens the keybinding sheet, pauses tiling (`alt + shift + p`),
+opens the raw config file, or quits.
 
 ### Install without Homebrew
 

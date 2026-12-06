@@ -8,7 +8,6 @@ final class StatusItem: NSObject {
     var onPauseToggle: (() -> Void)?
     var onShowKeybindings: (() -> Void)?
     var onOpenSettings: (() -> Void)?
-    var onOpenOnboarding: (() -> Void)?
     var onOpenConfig: (() -> Void)?
     var onQuit: (() -> Void)?
 
@@ -49,7 +48,7 @@ final class StatusItem: NSObject {
         let menu = NSMenu()
         menu.autoenablesItems = false
 
-        let header = NSMenuItem(title: "vindu \(VinduVersion.string)", action: nil, keyEquivalent: "")
+        let header = NSMenuItem(title: "Vindu \(VinduVersion.string)", action: nil, keyEquivalent: "")
         header.isEnabled = false
         menu.addItem(header)
         menu.addItem(.separator())
@@ -57,7 +56,6 @@ final class StatusItem: NSObject {
         let pause = addItem(to: menu, title: "Pause Tiling", action: #selector(pauseClicked))
         pauseMenuItem = pause
         addItem(to: menu, title: "Settings…", action: #selector(settingsClicked), keyEquivalent: ",")
-        addItem(to: menu, title: "Setup Assistant…", action: #selector(onboardingClicked))
         menu.addItem(.separator())
         addItem(to: menu, title: "Keybindings…", action: #selector(keybindingsClicked))
         addItem(to: menu, title: "Open Config File", action: #selector(configClicked))
@@ -79,7 +77,6 @@ final class StatusItem: NSObject {
 
     @objc private func pauseClicked() { onPauseToggle?() }
     @objc private func settingsClicked() { onOpenSettings?() }
-    @objc private func onboardingClicked() { onOpenOnboarding?() }
     @objc private func keybindingsClicked() { onShowKeybindings?() }
     @objc private func configClicked() { onOpenConfig?() }
     @objc private func quitClicked() { onQuit?() }

@@ -10,7 +10,6 @@ enum DaemonStartResult: Equatable {
 final class DaemonCoordinator {
     var onStateChanged: (() -> Void)?
     var onOpenSettings: (() -> Void)?
-    var onOpenOnboarding: (() -> Void)?
 
     private let controller: ConfigurationController
     private let usesDefaultPath: Bool
@@ -167,8 +166,7 @@ final class DaemonCoordinator {
             },
             quit: { [weak self] in self?.shutdown() },
             focusDesktop: activateFinder,
-            openSettings: { [weak self] in self?.onOpenSettings?() },
-            openOnboarding: { [weak self] in self?.onOpenOnboarding?() }
+            openSettings: { [weak self] in self?.onOpenSettings?() }
         )
         windowManager = manager
         manager.bootstrap()

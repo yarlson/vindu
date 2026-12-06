@@ -94,7 +94,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             terminateApplication: { NSApplication.shared.terminate(nil) }
         )
         coordinator.onOpenSettings = { [weak self] in self?.showSettings() }
-        coordinator.onOpenOnboarding = { [weak self] in self?.showOnboarding() }
         coordinator.onStateChanged = { [weak self] in self?.syncSettingsModel() }
         presentation.onOpenSettings = { [weak self] in self?.showSettings() }
         presentation.onQuit = { [weak self] in self?.shutdown() }
