@@ -72,6 +72,13 @@ signal(SIGPIPE, SIG_IGN)
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private enum LaunchState {
+        case idle
+        case launching
+        case running
+        case shuttingDown
+    }
+
     private var coordinator: DaemonCoordinator!
     private let presentation = WindowPresentationController()
     private lazy var onboardingWindow = OnboardingWindowController(presentation: presentation)
@@ -81,9 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var onboardingModel: OnboardingModel?
     private var accessibilityTimer: Timer?
     private var signalSources: [DispatchSourceSignal] = []
-    private var shuttingDown = false
-    private var coordinatorStarted = false
-    private var launching = false
+    private var launchState: LaunchState = .idle
 
     init(configPath: String, usesDefaultConfigPath: Bool) {
         super.init()
@@ -111,13 +116,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        launching = true
+        launchState = .launching
         let startResult = coordinator.start()
-        launching = false
 
         switch startResult {
         case .running:
-            coordinatorStarted = true
+            launchState = .running
             let completed = UserDefaults.standard.bool(forKey: VinduAppIdentity.onboardingCompletedDefaultsKey)
             if VinduAppIdentity.isRunningFromAppBundle
                 && (!legacyAgents.isEmpty
@@ -126,6 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 showOnboarding()
             }
         case .failed(let exitStatus):
+            launchState = .idle
             if coordinator.lastStartFailedDueToRunningInstance,
                VinduAppIdentity.isRunningFromAppBundle,
                !legacyAgents.isEmpty {
@@ -138,7 +143,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag {
-            if coordinatorStarted, coordinator.activeSnapshot != nil, AXIsProcessTrusted() {
+            if case .running = launchState, coordinator.activeSnapshot != nil, AXIsProcessTrusted() {
                 showSettings()
             } else {
                 showOnboarding()
@@ -157,7 +162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         if VinduAppIdentity.isRunningFromAppBundle {
-            if !launching && onboardingModel == nil {
+            if launchState != .launching && onboardingModel == nil {
                 showOnboarding(initialStep: .permissions)
             }
             startBackgroundAccessibilityPolling()
@@ -219,21 +224,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         onboardingWindow.show(model: model) { [weak self] in
             guard let self else { return }
             self.onboardingModel = nil
-            if !self.coordinatorStarted && !self.shuttingDown {
+            if case .idle = self.launchState {
                 NSApp.terminate(nil)
             }
         }
     }
 
     private func retryCoordinatorStartAfterLegacyCleanup(remainingAttempts: Int) {
-        guard !coordinatorStarted else { return }
+        guard case .idle = launchState else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
-            guard let self, !self.coordinatorStarted, !self.shuttingDown else { return }
-            self.launching = true
+            guard let self, case .idle = self.launchState else { return }
+            self.launchState = .launching
             let result = self.coordinator.start()
-            self.launching = false
             if case .running = result {
-                self.coordinatorStarted = true
+                self.launchState = .running
                 if let active = self.coordinator.activeSnapshot {
                     self.onboardingModel?.syncInitialPreferencesIfUnmodified(
                         layout: active.layout.kind,
@@ -242,6 +246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 return
             }
+            self.launchState = .idle
             if remainingAttempts > 1 {
                 self.retryCoordinatorStartAfterLegacyCleanup(remainingAttempts: remainingAttempts - 1)
             } else {
@@ -253,32 +258,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func applyOnboardingPreferences(layout: LayoutKind, enableBar: Bool) -> [LocatedConfigDiagnostic] {
         guard let current = coordinator.activeSnapshot else { return [] }
         guard current.layout.kind != layout || current.ui.bar.enabled != enableBar else { return [] }
-        let updated = ConfigurationSnapshot(
-            schema: current.schema,
-            layout: LayoutConfiguration(kind: layout,
-                                        innerGap: current.layout.innerGap,
-                                        outerGap: current.layout.outerGap,
-                                        dwindle: current.layout.dwindle,
-                                        master: current.layout.master),
-            focus: current.focus,
-            workspaces: current.workspaces,
-            ui: UIConfiguration(
-                menuBar: current.ui.menuBar,
-                focusBorder: current.ui.focusBorder,
-                bar: NativeBarConfiguration(enabled: enableBar,
-                                            position: current.ui.bar.position,
-                                            height: current.ui.bar.height,
-                                            left: current.ui.bar.left,
-                                            center: current.ui.bar.center,
-                                            right: current.ui.bar.right,
-                                            colors: current.ui.bar.colors,
-                                            workspaceAppIcon: current.ui.bar.workspaceAppIcon,
-                                            weather: current.ui.bar.weather,
-                                            plugins: current.ui.bar.plugins)
-            ),
-            keyboard: current.keyboard,
-            startup: current.startup,
-            windows: current.windows
+        let updated = current.updating(
+            layout: current.layout.updating(kind: layout),
+            ui: current.ui.updating(bar: current.ui.bar.updating(enabled: enableBar))
         )
         switch coordinator.saveConfiguration(updated) {
         case .activated:
@@ -376,8 +358,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func shutdown() {
-        guard !shuttingDown else { return }
-        shuttingDown = true
+        guard launchState != .shuttingDown else { return }
+        launchState = .shuttingDown
         accessibilityTimer?.invalidate()
         accessibilityTimer = nil
         onboardingModel?.stopAccessibilityPolling()

@@ -23,65 +23,79 @@ struct DesktopBarSystemEvents: OptionSet, Equatable {
 }
 
 final class DesktopBarSystemObserver: NSObject, CWEventDelegate {
+    private struct RunningState {
+        let events: DesktopBarSystemEvents
+        var refreshQueued = false
+        var powerSource: CFRunLoopSource?
+        var networkMonitor: NWPathMonitor?
+        var outputDeviceListeners: [(device: AudioDeviceID, address: AudioObjectPropertyAddress)] = []
+    }
+
+    private enum State {
+        case stopped
+        case running(RunningState)
+
+        var activeEvents: DesktopBarSystemEvents {
+            guard case .running(let running) = self else { return [] }
+            return running.events
+        }
+    }
+
     var onChange: (() -> Void)?
 
-    private var started = false
-    private var activeEvents: DesktopBarSystemEvents = []
-    private var refreshQueued = false
-    private var powerSource: CFRunLoopSource?
-    private var networkMonitor: NWPathMonitor?
+    private var state: State = .stopped
     private let networkQueue = DispatchQueue(label: "com.vindu.desktopbar.network")
     private let wifiClient = CWWiFiClient.shared()
     private let wifiEventTypes: [CWEventType] = [.powerDidChange, .ssidDidChange, .linkDidChange]
 
     private var defaultOutputAddress = DesktopBarAudioState.defaultOutputDeviceAddress()
     private lazy var defaultOutputListener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-        guard let self, self.started else { return }
+        guard let self, case .running = self.state else { return }
         self.refreshOutputDeviceListeners()
         self.systemEventChanged(.audio)
     }
     private lazy var outputValueListener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-        guard let self, self.started else { return }
+        guard let self, case .running = self.state else { return }
         self.systemEventChanged(.audio)
     }
-    private var outputDeviceListeners: [(device: AudioDeviceID, address: AudioObjectPropertyAddress)] = []
 
     func update(events: DesktopBarSystemEvents) {
-        guard events != activeEvents else { return }
+        guard events != state.activeEvents else { return }
         stop()
 
-        activeEvents = events
         guard !events.isEmpty else { return }
-        started = true
-
+        var running = RunningState(events: events)
         if events.contains(.keyboard) { startKeyboardObserver() }
-        if events.contains(.power) { startPowerObserver() }
-        if events.contains(.network) { startNetworkObserver() }
+        if events.contains(.power) { running.powerSource = startPowerObserver() }
+        if events.contains(.network) { running.networkMonitor = startNetworkObserver() }
+        state = .running(running)
         if events.contains(.audio) { startAudioObserver() }
     }
 
     func stop() {
-        guard started || !activeEvents.isEmpty else { return }
-        started = false
+        guard case .running(let running) = state else { return }
+        state = .stopped
 
         DistributedNotificationCenter.default().removeObserver(self)
-        stopPowerObserver()
-        stopNetworkObserver()
-        stopAudioObserver()
-        activeEvents = []
-        refreshQueued = false
+        if let powerSource = running.powerSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), powerSource, .defaultMode)
+        }
+        stopNetworkObserver(monitor: running.networkMonitor)
+        stopAudioObserver(deviceListeners: running.outputDeviceListeners)
     }
 
     func systemEventChanged(_ event: DesktopBarSystemEvents) {
         DispatchQueue.main.async { [weak self] in
             guard let self,
-                  self.started,
-                  self.activeEvents.contains(event),
-                  !self.refreshQueued else { return }
-            self.refreshQueued = true
+                  case .running(var running) = self.state,
+                  running.events.contains(event),
+                  !running.refreshQueued else { return }
+            running.refreshQueued = true
+            self.state = .running(running)
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.started else { return }
-                self.refreshQueued = false
+                guard let self, case .running(var current) = self.state else { return }
+                current.refreshQueued = false
+                self.state = .running(current)
                 self.onChange?()
             }
         }
@@ -97,41 +111,34 @@ final class DesktopBarSystemObserver: NSObject, CWEventDelegate {
         )
     }
 
-    private func startPowerObserver() {
+    private func startPowerObserver() -> CFRunLoopSource? {
         let context = Unmanaged.passUnretained(self).toOpaque()
         guard let source = IOPSNotificationCreateRunLoopSource(
             desktopBarPowerSourceChanged,
             context
         )?.takeRetainedValue() else {
-            return
+            return nil
         }
-        powerSource = source
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .defaultMode)
+        return source
     }
 
-    private func stopPowerObserver() {
-        guard let powerSource else { return }
-        CFRunLoopRemoveSource(CFRunLoopGetMain(), powerSource, .defaultMode)
-        self.powerSource = nil
-    }
-
-    private func startNetworkObserver() {
+    private func startNetworkObserver() -> NWPathMonitor {
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] _ in
             self?.systemEventChanged(.network)
         }
         monitor.start(queue: networkQueue)
-        networkMonitor = monitor
 
         wifiClient.delegate = self
         for eventType in wifiEventTypes {
             try? wifiClient.startMonitoringEvent(with: eventType)
         }
+        return monitor
     }
 
-    private func stopNetworkObserver() {
-        networkMonitor?.cancel()
-        networkMonitor = nil
+    private func stopNetworkObserver(monitor: NWPathMonitor?) {
+        monitor?.cancel()
         for eventType in wifiEventTypes {
             try? wifiClient.stopMonitoringEvent(with: eventType)
         }
@@ -150,36 +157,44 @@ final class DesktopBarSystemObserver: NSObject, CWEventDelegate {
         refreshOutputDeviceListeners()
     }
 
-    private func stopAudioObserver() {
+    private func stopAudioObserver(
+        deviceListeners: [(device: AudioDeviceID, address: AudioObjectPropertyAddress)]
+    ) {
         AudioObjectRemovePropertyListenerBlock(
             AudioObjectID(kAudioObjectSystemObject),
             &defaultOutputAddress,
             DispatchQueue.main,
             defaultOutputListener
         )
-        removeOutputDeviceListeners()
+        removeOutputDeviceListeners(deviceListeners)
     }
 
     private func refreshOutputDeviceListeners() {
-        removeOutputDeviceListeners()
+        guard case .running(var running) = state else { return }
+        removeOutputDeviceListeners(running.outputDeviceListeners)
+        running.outputDeviceListeners = []
 
-        guard let device = DesktopBarAudioState.currentOutputDevice() else { return }
-        for address in DesktopBarAudioState.outputChangeAddresses(for: device) {
-            var mutable = address
-            let status = AudioObjectAddPropertyListenerBlock(
-                device,
-                &mutable,
-                DispatchQueue.main,
-                outputValueListener
-            )
-            if status == noErr {
-                outputDeviceListeners.append((device, address))
+        if let device = DesktopBarAudioState.currentOutputDevice() {
+            for address in DesktopBarAudioState.outputChangeAddresses(for: device) {
+                var mutable = address
+                let status = AudioObjectAddPropertyListenerBlock(
+                    device,
+                    &mutable,
+                    DispatchQueue.main,
+                    outputValueListener
+                )
+                if status == noErr {
+                    running.outputDeviceListeners.append((device, address))
+                }
             }
         }
+        state = .running(running)
     }
 
-    private func removeOutputDeviceListeners() {
-        for listener in outputDeviceListeners {
+    private func removeOutputDeviceListeners(
+        _ listeners: [(device: AudioDeviceID, address: AudioObjectPropertyAddress)]
+    ) {
+        for listener in listeners {
             var address = listener.address
             AudioObjectRemovePropertyListenerBlock(
                 listener.device,
@@ -188,7 +203,6 @@ final class DesktopBarSystemObserver: NSObject, CWEventDelegate {
                 outputValueListener
             )
         }
-        outputDeviceListeners.removeAll()
     }
 
     @objc private func handleSystemNotification(_ notification: Notification) {

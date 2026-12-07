@@ -1039,24 +1039,31 @@ extension WindowManager: AXBridgeDelegate {
     /// setFrame are swallowed; native drags engage the session and track the
     /// OS-driven frame.
     private func handleDragEcho(_ state: WindowState, _ frame: CGRect) -> Bool {
-        guard var session = drag, session.id == state.id else { return false }
-        guard session.source == .native else { return true }
-        let movedDist = abs(frame.minX - session.startFrame.minX)
-            + abs(frame.minY - session.startFrame.minY)
-        let sizeDist = abs(frame.width - session.startFrame.width)
-            + abs(frame.height - session.startFrame.height)
-        if sizeDist > 4 {
-            session.sawResize = true
-            session.engaged = true
-        } else if movedDist > 4 {
-            session.engaged = true
+        guard let session = drag, session.id == state.id else { return false }
+        switch session {
+        case .bindingMove, .bindingResize:
+            return true
+        case .nativePending(let id, let startFrame):
+            let movedDist = abs(frame.minX - startFrame.minX) + abs(frame.minY - startFrame.minY)
+            let sizeDist = abs(frame.width - startFrame.width) + abs(frame.height - startFrame.height)
+            if sizeDist > 4 {
+                drag = .nativeResizing(id: id, startFrame: startFrame)
+            } else if movedDist > 4 {
+                drag = .nativeMoving(id: id, startFrame: startFrame, lastSwapTarget: nil)
+            } else {
+                return true
+            }
+        case .nativeMoving(let id, let startFrame, _):
+            let sizeDist = abs(frame.width - startFrame.width) + abs(frame.height - startFrame.height)
+            if sizeDist > 4 {
+                drag = .nativeResizing(id: id, startFrame: startFrame)
+            }
+        case .nativeResizing:
+            break
         }
-        drag = session
-        if session.engaged {
-            geometry.cancel(state.id)
-            state.targetFrame = frame
-            state.observedFrame = frame
-        }
+        geometry.cancel(state.id)
+        state.targetFrame = frame
+        state.observedFrame = frame
         return true
     }
 

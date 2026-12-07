@@ -18,20 +18,22 @@ public enum UnixSocket {
 
     /// Returns the connect(2) result, or -1 if the path doesn't fit sun_path.
     public static func connect(_ fd: Int32, to path: String) -> Int32 {
-        guard var addr = makeAddress(path) else { return -1 }
-        return withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
-        }
+        withSocketAddress(path) { addr, len in Darwin.connect(fd, addr, len) }
     }
 
     /// bind(2) wrapper. Returns the bind result, or -1 if the path doesn't fit.
     public static func bind(_ fd: Int32, to path: String) -> Int32 {
+        withSocketAddress(path) { addr, len in Darwin.bind(fd, addr, len) }
+    }
+
+    private static func withSocketAddress(
+        _ path: String,
+        _ body: (UnsafePointer<sockaddr>, socklen_t) -> Int32
+    ) -> Int32 {
         guard var addr = makeAddress(path) else { return -1 }
         return withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                body($0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
     }

@@ -128,7 +128,7 @@ public enum ConfigurationSerializer {
         for id in bar.plugins.keys.sorted() {
             guard let plugin = bar.plugins[id] else { continue }
             var lines = ["[ui.bar.plugins.\(tomlKey(id))]"]
-            lines.append(contentsOf: renderCommandLines(plugin.command))
+            lines.append(contentsOf: renderCommandFields(plugin.command))
             lines.append("refresh_seconds = \(plugin.refreshSeconds)")
             if !plugin.events.isEmpty {
                 lines.append("events = \(tomlStringArray(plugin.events))")
@@ -183,7 +183,7 @@ public enum ConfigurationSerializer {
     private static func renderActionFields(_ action: ConfiguredAction) -> [String] {
         switch action {
         case .command(let command):
-            return renderCommandInlineFields(command)
+            return renderCommandFields(command)
         case .window(let windowAction):
             return [renderWindowActionField(windowAction)]
         }
@@ -226,7 +226,7 @@ public enum ConfigurationSerializer {
         } else {
             lines.append("commands = [")
             for command in startup.commands {
-                lines.append("  { \(renderCommandInlineFields(command).joined(separator: ", ")) },")
+                lines.append("  { \(renderCommandFields(command).joined(separator: ", ")) },")
             }
             lines.append("]")
         }
@@ -286,21 +286,7 @@ public enum ConfigurationSerializer {
         return "{ \(fields.joined(separator: ", ")) }"
     }
 
-    private static func renderCommandLines(_ command: CommandSpec) -> [String] {
-        var lines: [String] = []
-        switch command.execution {
-        case .run(let argv):
-            lines.append("run = \(tomlStringArray(argv))")
-        case .shell(let script):
-            lines.append("shell = \(tomlString(script))")
-        }
-        if !command.environment.isEmpty {
-            lines.append("env = \(tomlInlineMap(command.environment))")
-        }
-        return lines
-    }
-
-    private static func renderCommandInlineFields(_ command: CommandSpec) -> [String] {
+    private static func renderCommandFields(_ command: CommandSpec) -> [String] {
         var fields: [String] = []
         switch command.execution {
         case .run(let argv):

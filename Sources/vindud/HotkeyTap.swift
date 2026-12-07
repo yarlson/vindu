@@ -136,9 +136,9 @@ final class HotkeyTap {
         case .otherMouseDown:
             return handleMouseDown(event: event, button: .middle)
         case .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
-            return handleDragged(event: event, type: type)
+            return handlePointerTransition(event: event, type: type, phase: .moved)
         case .leftMouseUp, .rightMouseUp, .otherMouseUp:
-            return handleMouseUp(event: event, type: type)
+            return handlePointerTransition(event: event, type: type, phase: .ended)
         case .mouseMoved:
             let now = CFAbsoluteTimeGetCurrent()
             if now - lastMouseMoved > 0.08 {
@@ -244,35 +244,28 @@ final class HotkeyTap {
         DispatchQueue.main.async { [weak self] in self?.onUserGesture?() }
     }
 
-    private func handleDragged(event: CGEvent, type: CGEventType) -> Unmanaged<CGEvent>? {
+    private func handlePointerTransition(event: CGEvent,
+                                         type: CGEventType,
+                                         phase: DragPhase) -> Unmanaged<CGEvent>? {
         guard !paused else { return Unmanaged.passUnretained(event) }
         if let drag = activeDrag, button(for: type) == drag.button {
-            let point = event.location
-            DispatchQueue.main.async { [weak self] in self?.onMouseDrag?(drag.drag, point, .moved) }
-            return nil
-        }
-        if type == .leftMouseDragged {
-            let now = CFAbsoluteTimeGetCurrent()
-            if now - lastRawDrag > 0.03 {
-                lastRawDrag = now
-                let point = event.location
-                DispatchQueue.main.async { [weak self] in self?.onRawLeftMouse?(point, .moved) }
+            if phase == .ended {
+                activeDrag = nil
             }
-        }
-        return Unmanaged.passUnretained(event)
-    }
-
-    private func handleMouseUp(event: CGEvent, type: CGEventType) -> Unmanaged<CGEvent>? {
-        guard !paused else { return Unmanaged.passUnretained(event) }
-        if let drag = activeDrag, button(for: type) == drag.button {
-            activeDrag = nil
             let point = event.location
-            DispatchQueue.main.async { [weak self] in self?.onMouseDrag?(drag.drag, point, .ended) }
+            DispatchQueue.main.async { [weak self] in self?.onMouseDrag?(drag.drag, point, phase) }
             return nil
         }
-        if type == .leftMouseUp {
+        let isLeft = (phase == .moved && type == .leftMouseDragged)
+            || (phase == .ended && type == .leftMouseUp)
+        if isLeft {
+            if phase == .moved {
+                let now = CFAbsoluteTimeGetCurrent()
+                guard now - lastRawDrag > 0.03 else { return Unmanaged.passUnretained(event) }
+                lastRawDrag = now
+            }
             let point = event.location
-            DispatchQueue.main.async { [weak self] in self?.onRawLeftMouse?(point, .ended) }
+            DispatchQueue.main.async { [weak self] in self?.onRawLeftMouse?(point, phase) }
         }
         return Unmanaged.passUnretained(event)
     }

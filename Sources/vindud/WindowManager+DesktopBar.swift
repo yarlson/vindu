@@ -5,23 +5,24 @@ extension WindowManager {
     // MARK: - Cheat sheet
 
     func toggleCheatSheet() {
-        guard let monitor = monitorMgr.byID(focusedMonitorID) ?? monitorMgr.primary else { return }
-        cheatSheet.toggle(rows: BindDisplay.rows(
-            configuration.keyboard.bindings,
-            pointerBindings: configuration.keyboard.pointerBindings
-        ),
-                          monitorFrame: monitor.usable,
-                          primaryHeight: monitorMgr.primaryHeight)
+        presentCheatSheet(toggle: true)
     }
 
     func showCheatSheetIfHidden() {
+        presentCheatSheet(toggle: false)
+    }
+
+    private func presentCheatSheet(toggle: Bool) {
         guard let monitor = monitorMgr.byID(focusedMonitorID) ?? monitorMgr.primary else { return }
-        cheatSheet.showIfHidden(rows: BindDisplay.rows(
-            configuration.keyboard.bindings,
-            pointerBindings: configuration.keyboard.pointerBindings
-        ),
-                                monitorFrame: monitor.usable,
-                                primaryHeight: monitorMgr.primaryHeight)
+        let rows = BindDisplay.rows(configuration.keyboard.bindings,
+                                    pointerBindings: configuration.keyboard.pointerBindings)
+        if toggle {
+            cheatSheet.toggle(rows: rows, monitorFrame: monitor.usable,
+                              primaryHeight: monitorMgr.primaryHeight)
+        } else {
+            cheatSheet.showIfHidden(rows: rows, monitorFrame: monitor.usable,
+                                    primaryHeight: monitorMgr.primaryHeight)
+        }
     }
 
     // MARK: - Desktop bar

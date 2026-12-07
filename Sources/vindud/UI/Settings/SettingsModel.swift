@@ -116,7 +116,7 @@ extension NativeBarItem {
 
 @MainActor
 @Observable
-final class SettingsModel {
+final class SettingsModel: SystemIntegrationControlling {
     var selection: SettingsSection = .bar
     var snapshot: ConfigurationSnapshot
     var configPath: String
@@ -134,18 +134,23 @@ final class SettingsModel {
 
     private let saveHandler: (ConfigurationSnapshot) -> ConfigurationActivationResult
     private let resetHandler: () -> ConfigurationActivationResult
-    private let loginItemManager: LoginItemManaging
+    let loginItemManager: LoginItemManaging
     private let systemChromeManager: SystemChromeManaging
-    private let cliInstaller: CLISymlinkInstaller
+    let cliInstaller: CLISymlinkInstaller
     private let legacyServiceManager: LegacyServiceManager
-    private let bundledCLIPath: () -> String?
+    let bundledCLIPath: () -> String?
+    var cliInstallSuccessFormat: (String) -> String { { "Installed vinductl at \($0)." } }
     private let checkAccessibility: () -> Bool
     private let openAccessibilitySettingsAction: () -> Void
     private let openOnboardingAction: () -> Void
     private let openConfigFileAction: () -> Void
     private let revealConfigFileAction: () -> Void
-    private var pendingBarCommit = false
-    private var preDragSnapshot: ConfigurationSnapshot?
+    private enum BarDragPreview {
+        case clean
+        case previewing(rollback: ConfigurationSnapshot)
+    }
+
+    private var barDragPreview: BarDragPreview = .clean
 
     init(snapshot: ConfigurationSnapshot,
          configPath: String,
@@ -300,128 +305,65 @@ final class SettingsModel {
             weather = NativeBarWeather(latitude: 37.7749, longitude: -122.4194, refreshMinutes: 15)
         }
 
-        let updatedBar = NativeBarConfiguration(
-            enabled: snapshot.ui.bar.enabled,
-            position: snapshot.ui.bar.position,
-            height: snapshot.ui.bar.height,
-            left: left,
-            center: center,
-            right: right,
-            colors: snapshot.ui.bar.colors,
-            workspaceAppIcon: snapshot.ui.bar.workspaceAppIcon,
-            weather: weather,
-            plugins: snapshot.ui.bar.plugins
-        )
-        let updated = ConfigurationSnapshot(
-            schema: snapshot.schema,
-            layout: snapshot.layout,
-            focus: snapshot.focus,
-            workspaces: snapshot.workspaces,
-            ui: UIConfiguration(menuBar: snapshot.ui.menuBar,
-                                focusBorder: snapshot.ui.focusBorder,
-                                bar: updatedBar),
-            keyboard: snapshot.keyboard,
-            startup: snapshot.startup,
-            windows: snapshot.windows
+        let updated = snapshot.updating(
+            ui: snapshot.ui.updating(
+                bar: snapshot.ui.bar.updating(
+                    left: left,
+                    center: center,
+                    right: right,
+                    weather: .some(weather)
+                )
+            )
         )
 
         if persist {
-            pendingBarCommit = false
-            preDragSnapshot = nil
+            barDragPreview = .clean
             apply(updated)
         } else {
-            if preDragSnapshot == nil {
-                preDragSnapshot = snapshot
+            if case .clean = barDragPreview {
+                barDragPreview = .previewing(rollback: snapshot)
             }
             snapshot = updated
-            pendingBarCommit = true
         }
     }
 
     func commitPendingBarReorder() {
-        guard pendingBarCommit else { return }
-        pendingBarCommit = false
-        let candidate = snapshot
-        let rollback = preDragSnapshot
-        preDragSnapshot = nil
-        if !apply(candidate), let rollback {
+        guard case .previewing(let rollback) = barDragPreview else { return }
+        barDragPreview = .clean
+        if !apply(snapshot) {
             snapshot = rollback
         }
     }
 
     func removeBarItem(_ item: NativeBarItem) {
-        pendingBarCommit = false
-        preDragSnapshot = nil
+        barDragPreview = .clean
         updateBar { bar in
-            NativeBarConfiguration(
-                enabled: bar.enabled,
-                position: bar.position,
-                height: bar.height,
+            bar.updating(
                 left: bar.left.filter { $0 != item },
                 center: bar.center.filter { $0 != item },
-                right: bar.right.filter { $0 != item },
-                colors: bar.colors,
-                workspaceAppIcon: bar.workspaceAppIcon,
-                weather: bar.weather,
-                plugins: bar.plugins
+                right: bar.right.filter { $0 != item }
             )
         }
     }
 
     func updateBar(_ transform: (NativeBarConfiguration) -> NativeBarConfiguration) {
-        let updated = ConfigurationSnapshot(
-            schema: snapshot.schema,
-            layout: snapshot.layout,
-            focus: snapshot.focus,
-            workspaces: snapshot.workspaces,
-            ui: UIConfiguration(menuBar: snapshot.ui.menuBar,
-                                focusBorder: snapshot.ui.focusBorder,
-                                bar: transform(snapshot.ui.bar)),
-            keyboard: snapshot.keyboard,
-            startup: snapshot.startup,
-            windows: snapshot.windows
-        )
-        apply(updated)
+        apply(snapshot.updating(ui: snapshot.ui.updating(bar: transform(snapshot.ui.bar))))
     }
 
     // MARK: - Layout & border
 
     func updateLayout(_ transform: (LayoutConfiguration) -> LayoutConfiguration) {
-        let updated = ConfigurationSnapshot(
-            schema: snapshot.schema,
-            layout: transform(snapshot.layout),
-            focus: snapshot.focus,
-            workspaces: snapshot.workspaces,
-            ui: snapshot.ui,
-            keyboard: snapshot.keyboard,
-            startup: snapshot.startup,
-            windows: snapshot.windows
-        )
-        apply(updated)
+        apply(snapshot.updating(layout: transform(snapshot.layout)))
     }
 
     func updateFocusBorder(_ transform: (FocusBorderConfiguration) -> FocusBorderConfiguration) {
-        let updated = ConfigurationSnapshot(
-            schema: snapshot.schema,
-            layout: snapshot.layout,
-            focus: snapshot.focus,
-            workspaces: snapshot.workspaces,
-            ui: UIConfiguration(menuBar: snapshot.ui.menuBar,
-                                focusBorder: transform(snapshot.ui.focusBorder),
-                                bar: snapshot.ui.bar),
-            keyboard: snapshot.keyboard,
-            startup: snapshot.startup,
-            windows: snapshot.windows
-        )
-        apply(updated)
+        apply(snapshot.updating(ui: snapshot.ui.updating(focusBorder: transform(snapshot.ui.focusBorder))))
     }
 
     // MARK: - Workspaces & rules
 
     func setBackAndForth(_ enabled: Bool) {
-        updateWorkspaces {
-            WorkspacesConfiguration(backAndForth: enabled, assignments: $0.assignments)
-        }
+        updateWorkspaces { $0.updating(backAndForth: enabled) }
     }
 
     func assignWorkspace(_ id: Int, toMonitor monitor: String) {
@@ -431,32 +373,18 @@ final class SettingsModel {
             var assignments = workspaces.assignments.filter { $0.id != id }
             assignments.append(WorkspaceAssignment(id: id, monitor: trimmed))
             assignments.sort { $0.id < $1.id }
-            return WorkspacesConfiguration(backAndForth: workspaces.backAndForth,
-                                           assignments: assignments)
+            return workspaces.updating(assignments: assignments)
         }
     }
 
     func removeWorkspaceAssignment(_ id: Int) {
         updateWorkspaces { workspaces in
-            WorkspacesConfiguration(
-                backAndForth: workspaces.backAndForth,
-                assignments: workspaces.assignments.filter { $0.id != id }
-            )
+            workspaces.updating(assignments: workspaces.assignments.filter { $0.id != id })
         }
     }
 
     private func updateWorkspaces(_ transform: (WorkspacesConfiguration) -> WorkspacesConfiguration) {
-        let updated = ConfigurationSnapshot(
-            schema: snapshot.schema,
-            layout: snapshot.layout,
-            focus: snapshot.focus,
-            workspaces: transform(snapshot.workspaces),
-            ui: snapshot.ui,
-            keyboard: snapshot.keyboard,
-            startup: snapshot.startup,
-            windows: snapshot.windows
-        )
-        apply(updated)
+        apply(snapshot.updating(workspaces: transform(snapshot.workspaces)))
     }
 
     func moveWindowRules(from source: IndexSet, to destination: Int) {
@@ -481,70 +409,25 @@ final class SettingsModel {
 
     @discardableResult
     private func updateWindows(_ rules: [NativeWindowRule]) -> Bool {
-        let updated = ConfigurationSnapshot(
-            schema: snapshot.schema,
-            layout: snapshot.layout,
-            focus: snapshot.focus,
-            workspaces: snapshot.workspaces,
-            ui: snapshot.ui,
-            keyboard: snapshot.keyboard,
-            startup: snapshot.startup,
-            windows: WindowsConfiguration(rules: rules)
-        )
-        return apply(updated)
+        apply(snapshot.updating(windows: WindowsConfiguration(rules: rules)))
     }
 
     // MARK: - Focus & menu bar
 
     func updateFocus(followsPointer: Bool? = nil, allowAppActivation: Bool? = nil) {
-        let updated = ConfigurationSnapshot(
-            schema: snapshot.schema,
-            layout: snapshot.layout,
+        apply(snapshot.updating(
             focus: FocusConfiguration(
                 followsPointer: followsPointer ?? snapshot.focus.followsPointer,
                 allowAppActivation: allowAppActivation ?? snapshot.focus.allowAppActivation
-            ),
-            workspaces: snapshot.workspaces,
-            ui: snapshot.ui,
-            keyboard: snapshot.keyboard,
-            startup: snapshot.startup,
-            windows: snapshot.windows
-        )
-        apply(updated)
+            )
+        ))
     }
 
     func setMenuBarEnabled(_ enabled: Bool) {
-        let updated = ConfigurationSnapshot(
-            schema: snapshot.schema,
-            layout: snapshot.layout,
-            focus: snapshot.focus,
-            workspaces: snapshot.workspaces,
-            ui: UIConfiguration(menuBar: MenuBarConfiguration(enabled: enabled),
-                                focusBorder: snapshot.ui.focusBorder,
-                                bar: snapshot.ui.bar),
-            keyboard: snapshot.keyboard,
-            startup: snapshot.startup,
-            windows: snapshot.windows
-        )
-        apply(updated)
+        apply(snapshot.updating(ui: snapshot.ui.updating(menuBar: MenuBarConfiguration(enabled: enabled))))
     }
 
     // MARK: - System actions
-
-    func setLoginItemEnabled(_ enabled: Bool) {
-        errorMessage = nil
-        do {
-            try loginItemManager.setEnabled(enabled)
-            loginItemStatus = loginItemManager.status
-        } catch {
-            errorMessage = "Could not update Login Item: \(error.localizedDescription)"
-            loginItemStatus = loginItemManager.status
-        }
-    }
-
-    func openLoginItemsSettings() {
-        loginItemManager.openSystemSettings()
-    }
 
     func setSystemMenuBarAutoHidden(_ hidden: Bool) {
         systemChromeManager.setSystemMenuBarAutoHidden(hidden)
@@ -554,21 +437,6 @@ final class SettingsModel {
     func setDockAutoHidden(_ hidden: Bool) {
         systemChromeManager.setDockAutoHidden(hidden)
         dockAutoHidden = hidden
-    }
-
-    func installCLISymlink() {
-        errorMessage = nil
-        guard let target = bundledCLIPath() else {
-            errorMessage = "Bundled vinductl binary was not found in this app."
-            return
-        }
-        do {
-            let link = try cliInstaller.install(bundledCLIPath: target)
-            cliStatus = cliInstaller.status(bundledCLIPath: target)
-            statusMessage = "Installed vinductl at \(link)."
-        } catch {
-            errorMessage = "\(error)"
-        }
     }
 
     func uninstallCLISymlink() {

@@ -3,61 +3,34 @@ import VinduCore
 
 enum Exec {
     static func run(_ command: CommandSpec) {
-        let process = Process()
-        let label: String
+        let executable: String
+        let arguments: [String]
         switch command.execution {
-        case .run(let arguments):
-            guard let executable = arguments.first else { return }
-            let expanded = (executable as NSString).expandingTildeInPath
-            process.executableURL = URL(fileURLWithPath: expanded)
-            process.arguments = Array(arguments.dropFirst())
-            label = expanded
+        case .run(let argv):
+            guard let first = argv.first else { return }
+            executable = (first as NSString).expandingTildeInPath
+            arguments = Array(argv.dropFirst())
         case .shell(let script):
-            process.executableURL = URL(fileURLWithPath: "/bin/sh")
-            process.arguments = ["-lc", script]
-            label = "/bin/sh"
+            executable = "/bin/sh"
+            arguments = ["-lc", script]
         }
-        process.environment = ProcessInfo.processInfo.environment.merging(command.environment) {
+        let environment = ProcessInfo.processInfo.environment.merging(command.environment) {
             _, configured in configured
         }
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-        } catch {
-            log("exec failed: \(label): \(error.localizedDescription)")
-        }
+        launch(executable: executable, arguments: arguments, environment: environment, label: executable)
     }
 
     /// Runs a retained public dispatcher command through the user's login shell.
     /// Children inherit the daemon environment.
     static func run(_ command: String) {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/bin/sh")
-        p.arguments = ["-lc", command]
-        p.standardOutput = FileHandle.nullDevice
-        p.standardError = FileHandle.nullDevice
-        do {
-            try p.run()
-        } catch {
-            log("exec failed: \(command): \(error.localizedDescription)")
-        }
+        launch(executable: "/bin/sh", arguments: ["-lc", command], environment: nil, label: command)
     }
 
     /// Runs an executable with argv directly — no shell, so arguments (paths
     /// with quotes or spaces, user-supplied text) cannot escape into a
     /// command line.
     static func run(_ executable: String, args: [String]) {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: executable)
-        p.arguments = args
-        p.standardOutput = FileHandle.nullDevice
-        p.standardError = FileHandle.nullDevice
-        do {
-            try p.run()
-        } catch {
-            log("exec failed: \(executable): \(error.localizedDescription)")
-        }
+        launch(executable: executable, arguments: args, environment: nil, label: executable)
     }
 
     /// Best-effort user notification. The daemon is a bare executable (no app
@@ -69,6 +42,25 @@ enum Exec {
             .replacingOccurrences(of: "\"", with: "\\\"")
         run("/usr/bin/osascript",
             args: ["-e", "display notification \"\(esc)\" with title \"vindu\""])
+    }
+
+    private static func launch(executable: String,
+                               arguments: [String],
+                               environment: [String: String]?,
+                               label: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        if let environment {
+            process.environment = environment
+        }
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            log("exec failed: \(label): \(error.localizedDescription)")
+        }
     }
 }
 

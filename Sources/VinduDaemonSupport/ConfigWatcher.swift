@@ -2,13 +2,16 @@ import Foundation
 
 /// Watches one config file and re-arms after atomic-save renames while running.
 public final class ConfigWatcher {
+    private enum State {
+        case stopped
+        case waitingToArm(retry: DispatchWorkItem, reloadWhenArmed: Bool)
+        case armed(source: DispatchSourceFileSystemObject, debounce: DispatchWorkItem?)
+        case rearming(reloadWhenArmed: Bool)
+    }
+
     private let path: String
     private let onChange: () -> Void
-    private var source: DispatchSourceFileSystemObject?
-    private var debounce: DispatchWorkItem?
-    private var retry: DispatchWorkItem?
-    private var running = false
-    private var reloadWhenArmed = false
+    private var state: State = .stopped
 
     public init(path: String, onChange: @escaping () -> Void) {
         self.path = path
@@ -16,75 +19,85 @@ public final class ConfigWatcher {
     }
 
     public func start() {
-        guard !running else { return }
-        running = true
-        arm()
+        guard case .stopped = state else { return }
+        arm(reloadWhenArmed: false)
     }
 
     public func stop() {
-        running = false
-        retry?.cancel()
-        retry = nil
-        debounce?.cancel()
-        debounce = nil
-        source?.cancel()
-        source = nil
+        let previous = state
+        state = .stopped
+        switch previous {
+        case .stopped, .rearming:
+            break
+        case .waitingToArm(let retry, _):
+            retry.cancel()
+        case .armed(let source, let debounce):
+            debounce?.cancel()
+            source.cancel()
+        }
     }
 
-    private func arm() {
-        guard running, source == nil else { return }
+    private func arm(reloadWhenArmed: Bool) {
         let fd = open(path, O_EVTONLY)
         guard fd >= 0 else {
-            reloadWhenArmed = true
-            scheduleArm(after: 2.0)
+            scheduleArm(after: 2.0, reloadWhenArmed: true)
             return
         }
 
         let src = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: fd, eventMask: [.write, .delete, .rename], queue: .main)
         src.setEventHandler { [weak self, weak src] in
-            guard let self, let src, self.running else { return }
+            guard let self, let src,
+                  case .armed(let current, let debounce) = self.state,
+                  current === src else { return }
             let flags = src.data
             guard flags.contains(.delete) || flags.contains(.rename) else {
                 self.scheduleReload()
                 return
             }
-            self.reloadWhenArmed = true
-            self.source = nil
+            debounce?.cancel()
+            self.state = .rearming(reloadWhenArmed: true)
             src.cancel()
         }
         src.setCancelHandler { [weak self] in
             close(fd)
-            guard let self, self.running else { return }
-            self.source = nil
-            self.scheduleArm(after: 0.2)
+            guard let self, case .rearming(let shouldReload) = self.state else { return }
+            self.scheduleArm(after: 0.2, reloadWhenArmed: shouldReload)
         }
-        source = src
+        state = .armed(source: src, debounce: nil)
         src.resume()
         if reloadWhenArmed {
-            reloadWhenArmed = false
             scheduleReload()
         }
     }
 
-    private func scheduleArm(after delay: TimeInterval) {
-        retry?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, self.running else { return }
-            self.retry = nil
-            self.arm()
+    private func scheduleArm(after delay: TimeInterval, reloadWhenArmed: Bool) {
+        if case .waitingToArm(let existing, _) = state {
+            existing.cancel()
         }
-        retry = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        var scheduled: DispatchWorkItem!
+        scheduled = DispatchWorkItem { [weak self] in
+            guard let self,
+                  case .waitingToArm(let current, let shouldReload) = self.state,
+                  current === scheduled else { return }
+            self.arm(reloadWhenArmed: shouldReload)
+        }
+        state = .waitingToArm(retry: scheduled, reloadWhenArmed: reloadWhenArmed)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: scheduled)
     }
 
     private func scheduleReload() {
-        debounce?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, self.running else { return }
+        guard case .armed(let source, let existing) = state else { return }
+        existing?.cancel()
+        var scheduled: DispatchWorkItem!
+        scheduled = DispatchWorkItem { [weak self] in
+            guard let self,
+                  case .armed(let currentSource, let currentDebounce) = self.state,
+                  currentDebounce === scheduled else { return }
+            self.state = .armed(source: currentSource, debounce: nil)
             self.onChange()
         }
-        debounce = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+        state = .armed(source: source, debounce: scheduled)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: scheduled)
     }
 }
