@@ -1,7 +1,7 @@
 import Foundation
 
 public enum VinduVersion {
-    public static let string = "0.9.0"
+    public static let string = "0.9.1"
 }
 
 public enum VinduPaths {
