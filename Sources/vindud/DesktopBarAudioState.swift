@@ -139,51 +139,54 @@ enum DesktopBarAudioState {
 
     private static func dataSourceName(_ source: UInt32, device: AudioDeviceID,
                                        element: AudioObjectPropertyElement) -> String? {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyDataSourceNameForIDCFString,
-            mScope: kAudioDevicePropertyScopeOutput,
-            mElement: element
-        )
-        var source = source
-        var raw: Unmanaged<CFString>?
-        let status = withUnsafeMutablePointer(to: &source) { sourcePointer in
-            withUnsafeMutablePointer(to: &raw) { rawPointer in
-                var translation = AudioValueTranslation(
-                    mInputData: UnsafeMutableRawPointer(sourcePointer),
-                    mInputDataSize: UInt32(MemoryLayout<UInt32>.size),
-                    mOutputData: UnsafeMutableRawPointer(rawPointer),
-                    mOutputDataSize: UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-                )
-                var size = UInt32(MemoryLayout<AudioValueTranslation>.size)
-                return AudioObjectGetPropertyData(device, &address, 0, nil, &size, &translation)
-            }
-        }
-        guard status == noErr, let raw else { return nil }
-        return raw.takeRetainedValue() as String
+        let raw: Unmanaged<CFString>? = dataSourceProperty(
+            selector: kAudioDevicePropertyDataSourceNameForIDCFString,
+            source: source,
+            device: device,
+            element: element,
+            initial: nil
+        ) ?? nil
+        return raw?.takeRetainedValue() as String?
     }
 
     private static func dataSourceKind(_ source: UInt32, device: AudioDeviceID,
                                        element: AudioObjectPropertyElement) -> UInt32? {
+        dataSourceProperty(
+            selector: kAudioDevicePropertyDataSourceKindForID,
+            source: source,
+            device: device,
+            element: element,
+            initial: UInt32(0)
+        )
+    }
+
+    private static func dataSourceProperty<Output>(
+        selector: AudioObjectPropertySelector,
+        source: UInt32,
+        device: AudioDeviceID,
+        element: AudioObjectPropertyElement,
+        initial: Output
+    ) -> Output? {
         var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyDataSourceKindForID,
+            mSelector: selector,
             mScope: kAudioDevicePropertyScopeOutput,
             mElement: element
         )
         var source = source
-        var kind = UInt32(0)
+        var output = initial
         let status = withUnsafeMutablePointer(to: &source) { sourcePointer in
-            withUnsafeMutablePointer(to: &kind) { kindPointer in
+            withUnsafeMutablePointer(to: &output) { outputPointer in
                 var translation = AudioValueTranslation(
                     mInputData: UnsafeMutableRawPointer(sourcePointer),
                     mInputDataSize: UInt32(MemoryLayout<UInt32>.size),
-                    mOutputData: UnsafeMutableRawPointer(kindPointer),
-                    mOutputDataSize: UInt32(MemoryLayout<UInt32>.size)
+                    mOutputData: UnsafeMutableRawPointer(outputPointer),
+                    mOutputDataSize: UInt32(MemoryLayout<Output>.size)
                 )
                 var size = UInt32(MemoryLayout<AudioValueTranslation>.size)
                 return AudioObjectGetPropertyData(device, &address, 0, nil, &size, &translation)
             }
         }
-        return status == noErr ? kind : nil
+        return status == noErr ? output : nil
     }
 
     private static func stringProperty(_ selector: AudioObjectPropertySelector,
@@ -236,22 +239,17 @@ enum DesktopBarAudioState {
     }
 
     private static func nameLooksLikeHeadset(_ value: String) -> Bool {
-        let value = normalizedName(value)
-        return [
-            "airpod", "earbud", "earphone", "headphone", "headset",
-        ].contains { value.contains($0) }
+        nameContains(value, anyOf: ["airpod", "earbud", "earphone", "headphone", "headset"])
     }
 
     private static func nameLooksLikeSpeaker(_ value: String) -> Bool {
-        let value = normalizedName(value)
-        return [
-            "speaker", "soundbar",
-        ].contains { value.contains($0) }
+        nameContains(value, anyOf: ["speaker", "soundbar"])
     }
 
-    private static func normalizedName(_ value: String) -> String {
-        value.folding(options: [.caseInsensitive, .diacriticInsensitive],
-                      locale: nil)
+    private static func nameContains(_ value: String, anyOf keywords: [String]) -> Bool {
+        let normalized = value
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
             .lowercased()
+        return keywords.contains { normalized.contains($0) }
     }
 }

@@ -27,6 +27,27 @@ public struct ConfigurationSnapshot: Equatable {
         self.startup = startup
         self.windows = windows
     }
+
+    public func updating(
+        layout: LayoutConfiguration? = nil,
+        focus: FocusConfiguration? = nil,
+        workspaces: WorkspacesConfiguration? = nil,
+        ui: UIConfiguration? = nil,
+        keyboard: KeyboardConfiguration? = nil,
+        startup: StartupConfiguration? = nil,
+        windows: WindowsConfiguration? = nil
+    ) -> ConfigurationSnapshot {
+        ConfigurationSnapshot(
+            schema: schema,
+            layout: layout ?? self.layout,
+            focus: focus ?? self.focus,
+            workspaces: workspaces ?? self.workspaces,
+            ui: ui ?? self.ui,
+            keyboard: keyboard ?? self.keyboard,
+            startup: startup ?? self.startup,
+            windows: windows ?? self.windows
+        )
+    }
 }
 
 public struct LayoutConfiguration: Equatable {
@@ -46,6 +67,22 @@ public struct LayoutConfiguration: Equatable {
         self.outerGap = outerGap
         self.dwindle = dwindle
         self.master = master
+    }
+
+    public func updating(
+        kind: LayoutKind? = nil,
+        innerGap: Double? = nil,
+        outerGap: Double? = nil,
+        dwindle: DwindleConfiguration? = nil,
+        master: MasterConfiguration? = nil
+    ) -> LayoutConfiguration {
+        LayoutConfiguration(
+            kind: kind ?? self.kind,
+            innerGap: innerGap ?? self.innerGap,
+            outerGap: outerGap ?? self.outerGap,
+            dwindle: dwindle ?? self.dwindle,
+            master: master ?? self.master
+        )
     }
 }
 
@@ -81,6 +118,18 @@ public struct MasterConfiguration: Equatable {
         self.primaryPosition = primaryPosition
         self.newWindowPosition = newWindowPosition
     }
+
+    public func updating(
+        primaryFraction: Double? = nil,
+        primaryPosition: MasterOrientation? = nil,
+        newWindowPosition: NewWindowPosition? = nil
+    ) -> MasterConfiguration {
+        MasterConfiguration(
+            primaryFraction: primaryFraction ?? self.primaryFraction,
+            primaryPosition: primaryPosition ?? self.primaryPosition,
+            newWindowPosition: newWindowPosition ?? self.newWindowPosition
+        )
+    }
 }
 
 public struct FocusConfiguration: Equatable {
@@ -100,6 +149,16 @@ public struct WorkspacesConfiguration: Equatable {
     public init(backAndForth: Bool, assignments: [WorkspaceAssignment]) {
         self.backAndForth = backAndForth
         self.assignments = assignments
+    }
+
+    public func updating(
+        backAndForth: Bool? = nil,
+        assignments: [WorkspaceAssignment]? = nil
+    ) -> WorkspacesConfiguration {
+        WorkspacesConfiguration(
+            backAndForth: backAndForth ?? self.backAndForth,
+            assignments: assignments ?? self.assignments
+        )
     }
 }
 
@@ -124,6 +183,18 @@ public struct UIConfiguration: Equatable {
         self.menuBar = menuBar
         self.focusBorder = focusBorder
         self.bar = bar
+    }
+
+    public func updating(
+        menuBar: MenuBarConfiguration? = nil,
+        focusBorder: FocusBorderConfiguration? = nil,
+        bar: NativeBarConfiguration? = nil
+    ) -> UIConfiguration {
+        UIConfiguration(
+            menuBar: menuBar ?? self.menuBar,
+            focusBorder: focusBorder ?? self.focusBorder,
+            bar: bar ?? self.bar
+        )
     }
 }
 
@@ -152,6 +223,22 @@ public struct FocusBorderConfiguration: Equatable {
         self.activeColors = activeColors
         self.activeAngle = activeAngle
         self.modeColors = modeColors
+    }
+
+    public func updating(
+        width: Double? = nil,
+        fallbackCornerRadius: Double? = nil,
+        activeColors: [ConfigurationColor]? = nil,
+        activeAngle: Double? = nil,
+        modeColors: [ConfigurationColor]? = nil
+    ) -> FocusBorderConfiguration {
+        FocusBorderConfiguration(
+            width: width ?? self.width,
+            fallbackCornerRadius: fallbackCornerRadius ?? self.fallbackCornerRadius,
+            activeColors: activeColors ?? self.activeColors,
+            activeAngle: activeAngle ?? self.activeAngle,
+            modeColors: modeColors ?? self.modeColors
+        )
     }
 }
 
@@ -225,6 +312,32 @@ public struct NativeBarConfiguration: Equatable {
 
     public func contains(_ item: NativeBarItem) -> Bool {
         allItems.contains(item)
+    }
+
+    public func updating(
+        enabled: Bool? = nil,
+        position: BarPosition? = nil,
+        height: BarHeight? = nil,
+        left: [NativeBarItem]? = nil,
+        center: [NativeBarItem]? = nil,
+        right: [NativeBarItem]? = nil,
+        colors: NativeBarColors? = nil,
+        workspaceAppIcon: NativeBarWorkspaceAppIcon?? = nil,
+        weather: NativeBarWeather?? = nil,
+        plugins: [String: NativeBarPlugin]? = nil
+    ) -> NativeBarConfiguration {
+        NativeBarConfiguration(
+            enabled: enabled ?? self.enabled,
+            position: position ?? self.position,
+            height: height ?? self.height,
+            left: left ?? self.left,
+            center: center ?? self.center,
+            right: right ?? self.right,
+            colors: colors ?? self.colors,
+            workspaceAppIcon: workspaceAppIcon ?? self.workspaceAppIcon,
+            weather: weather ?? self.weather,
+            plugins: plugins ?? self.plugins
+        )
     }
 }
 

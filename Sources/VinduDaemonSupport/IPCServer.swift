@@ -5,6 +5,87 @@ import VinduCore
 
 public typealias IPCError = SecureSocketError
 
+/// Shared queue-confined Unix domain socket listener used by both `IPCServer`
+/// and `EventBroadcaster`.
+private final class UnixSocketListener {
+    private enum State {
+        case stopped
+        case listening(socket: BoundSocket, source: DispatchSourceRead)
+    }
+
+    let queue: DispatchQueue
+    private let path: String
+    private let peerValidator: PeerValidator
+    private let queueKey = DispatchSpecificKey<UInt8>()
+    private let usesMainQueue: Bool
+    private var state: State = .stopped
+
+    init(path: String,
+         queue: DispatchQueue,
+         peerValidator: @escaping PeerValidator) {
+        self.path = path
+        self.queue = queue
+        self.peerValidator = peerValidator
+        usesMainQueue = queue === DispatchQueue.main
+        queue.setSpecific(key: queueKey, value: 1)
+    }
+
+    func start(canAccept: @escaping () -> Bool, onAccept: @escaping (Int32) -> Void) throws {
+        try onQueue {
+            guard case .stopped = state else {
+                throw SecureSocketError.alreadyRunning(path)
+            }
+            let boundSocket = try bindAndListen(path: path)
+            let src = DispatchSource.makeReadSource(fileDescriptor: boundSocket.fd, queue: queue)
+            src.setEventHandler { [weak self] in
+                self?.acceptConnections(canAccept: canAccept, onAccept: onAccept)
+            }
+            src.setCancelHandler {
+                boundSocket.closeAndUnlink()
+            }
+            state = .listening(socket: boundSocket, source: src)
+            src.resume()
+        }
+    }
+
+    func stopOnQueue() {
+        guard case .listening(let socket, let source) = state else { return }
+        state = .stopped
+        source.cancel()
+        socket.unlinkIfOwned()
+    }
+
+    func onQueue<T>(_ operation: () throws -> T) rethrows -> T {
+        if DispatchQueue.getSpecific(key: queueKey) == 1 ||
+            (usesMainQueue && Thread.isMainThread) {
+            return try operation()
+        }
+        return try queue.sync(execute: operation)
+    }
+
+    private func acceptConnections(canAccept: () -> Bool, onAccept: (Int32) -> Void) {
+        guard case .listening(let socket, _) = state else { return }
+        while true {
+            let conn = accept(socket.fd, nil, nil)
+            guard conn >= 0 else {
+                if errno == EAGAIN || errno == EWOULDBLOCK { return }
+                return
+            }
+            do {
+                try setSocketNoSigPipe(conn)
+                guard canAccept(), peerValidator(conn) else {
+                    Darwin.close(conn)
+                    continue
+                }
+                try setSocketNonBlocking(conn)
+                onAccept(conn)
+            } catch {
+                Darwin.close(conn)
+            }
+        }
+    }
+}
+
 /// Public request/response socket: one
 /// plain-text command per connection, one reply, close. The handler runs on the
 /// queue passed at initialization, the main queue in the daemon.
@@ -12,69 +93,71 @@ public final class IPCServer {
     public typealias Handler = (String) -> String
 
     private final class DescriptorLifetime {
+        private enum State {
+            case open(fd: Int32, activeSources: Int)
+            case closed
+        }
+
         let fd: Int32
-        private var sourceCount = 0
-        private var closed = false
+        private var state: State
 
         init(fd: Int32) {
             self.fd = fd
+            state = .open(fd: fd, activeSources: 0)
         }
 
         func sourceCreated() {
-            sourceCount += 1
+            guard case .open(let openFD, let activeSources) = state else { return }
+            state = .open(fd: openFD, activeSources: activeSources + 1)
         }
 
         func sourceCancelled() {
-            guard sourceCount > 0 else { return }
-            sourceCount -= 1
-            if sourceCount == 0 {
-                closeDescriptor()
+            guard case .open(let openFD, let activeSources) = state, activeSources > 0 else {
+                return
+            }
+            if activeSources == 1 {
+                state = .closed
+                Darwin.close(openFD)
+            } else {
+                state = .open(fd: openFD, activeSources: activeSources - 1)
             }
         }
 
-        private func closeDescriptor() {
-            guard !closed else { return }
-            closed = true
-            Darwin.close(fd)
-        }
-
         deinit {
-            closeDescriptor()
+            if case .open(let openFD, _) = state {
+                state = .closed
+                Darwin.close(openFD)
+            }
         }
     }
 
     private final class Client {
+        enum Phase {
+            case reading(source: DispatchSourceRead, buffer: Data)
+            case handling(readSource: DispatchSourceRead)
+            case writing(source: DispatchSourceWrite, data: [UInt8], offset: Int)
+            case closed
+        }
+
         let descriptor: DescriptorLifetime
-        let source: DispatchSourceRead
         let timer: DispatchSourceTimer
-        var data = Data()
-        var writeSource: DispatchSourceWrite?
-        var writeData: [UInt8] = []
-        var writeOffset = 0
-        var finishedReading = false
-        var closed = false
+        var phase: Phase
 
         var fd: Int32 { descriptor.fd }
 
         init(descriptor: DescriptorLifetime,
-             source: DispatchSourceRead,
+             readSource: DispatchSourceRead,
              timer: DispatchSourceTimer) {
             self.descriptor = descriptor
-            self.source = source
             self.timer = timer
+            phase = .reading(source: readSource, buffer: Data())
         }
     }
 
-    private let path: String
-    private let queue: DispatchQueue
+    private let listener: UnixSocketListener
     private let handler: Handler
-    private let peerValidator: PeerValidator
     private let idleTimeout: DispatchTimeInterval
     private let maxClients: Int
-    private let queueKey = DispatchSpecificKey<UInt8>()
-    private let usesMainQueue: Bool
-    private var listener: BoundSocket?
-    private var source: DispatchSourceRead?
     private var clients: [Int32: Client] = [:]
 
     public init(path: String,
@@ -83,14 +166,10 @@ public final class IPCServer {
                 maxClients: Int = 64,
                 peerValidator: @escaping PeerValidator = SocketSecurity.sameUserPeer,
                 handler: @escaping Handler) {
-        self.path = path
-        self.queue = queue
+        listener = UnixSocketListener(path: path, queue: queue, peerValidator: peerValidator)
         self.idleTimeout = idleTimeout
         self.maxClients = maxClients
-        self.peerValidator = peerValidator
         self.handler = handler
-        usesMainQueue = queue === DispatchQueue.main
-        queue.setSpecific(key: queueKey, value: 1)
     }
 
     deinit {
@@ -98,65 +177,33 @@ public final class IPCServer {
     }
 
     public func start() throws {
-        try onQueue {
-            guard listener == nil else {
-                throw SecureSocketError.alreadyRunning(path)
+        try listener.start(
+            canAccept: { [weak self] in
+                guard let self else { return false }
+                return self.clients.count < self.maxClients
+            },
+            onAccept: { [weak self] conn in
+                self?.track(conn)
             }
-            let boundSocket = try bindAndListen(path: path)
-            let src = DispatchSource.makeReadSource(fileDescriptor: boundSocket.fd, queue: queue)
-            src.setEventHandler { [weak self] in self?.acceptConnections() }
-            src.setCancelHandler {
-                boundSocket.closeAndUnlink()
-            }
-            listener = boundSocket
-            source = src
-            src.resume()
-        }
+        )
     }
 
     public func stop() {
-        onQueue { stopOnQueue() }
-    }
-
-    private func stopOnQueue() {
-        for client in Array(clients.values) {
-            close(client)
-        }
-        clients.removeAll()
-        source?.cancel()
-        listener?.unlinkIfOwned()
-        source = nil
-        listener = nil
-    }
-
-    private func acceptConnections() {
-        guard let fd = listener?.fd else { return }
-        while true {
-            let conn = accept(fd, nil, nil)
-            guard conn >= 0 else {
-                if errno == EAGAIN || errno == EWOULDBLOCK { return }
-                return
+        listener.onQueue {
+            for client in Array(clients.values) {
+                close(client)
             }
-            do {
-                try setSocketNoSigPipe(conn)
-                guard clients.count < maxClients, peerValidator(conn) else {
-                    Darwin.close(conn)
-                    continue
-                }
-                try setSocketNonBlocking(conn)
-                track(conn)
-            } catch {
-                Darwin.close(conn)
-            }
+            clients.removeAll()
+            listener.stopOnQueue()
         }
     }
 
     private func track(_ conn: Int32) {
         let descriptor = DescriptorLifetime(fd: conn)
         descriptor.sourceCreated()
-        let readSource = DispatchSource.makeReadSource(fileDescriptor: conn, queue: queue)
-        let timer = DispatchSource.makeTimerSource(queue: queue)
-        let client = Client(descriptor: descriptor, source: readSource, timer: timer)
+        let readSource = DispatchSource.makeReadSource(fileDescriptor: conn, queue: listener.queue)
+        let timer = DispatchSource.makeTimerSource(queue: listener.queue)
+        let client = Client(descriptor: descriptor, readSource: readSource, timer: timer)
         clients[conn] = client
 
         readSource.setEventHandler { [weak self, weak client] in
@@ -179,24 +226,24 @@ public final class IPCServer {
 
     private func read(_ client: Client) {
         guard clients[client.fd] === client,
-              !client.finishedReading,
-              !client.closed else { return }
+              case .reading(let readSource, var buffer) = client.phase else { return }
         var buf = [UInt8](repeating: 0, count: 4096)
         while true {
             let n = Darwin.read(client.fd, &buf, buf.count)
             if n > 0 {
-                client.data.append(contentsOf: buf[0..<n])
-                if client.data.count > SocketSecurity.requestLimit {
+                buffer.append(contentsOf: buf[0..<n])
+                if buffer.count > SocketSecurity.requestLimit {
                     close(client)
                     return
                 }
                 continue
             }
             if n == 0 {
-                finish(client)
+                finish(client, readSource: readSource, buffer: buffer)
                 return
             }
             if errno == EAGAIN || errno == EWOULDBLOCK {
+                client.phase = .reading(source: readSource, buffer: buffer)
                 return
             }
             if errno == EINTR {
@@ -207,23 +254,21 @@ public final class IPCServer {
         }
     }
 
-    private func finish(_ client: Client) {
-        guard clients[client.fd] === client, !client.finishedReading else { return }
-        client.finishedReading = true
+    private func finish(_ client: Client, readSource: DispatchSourceRead, buffer: Data) {
+        client.phase = .handling(readSource: readSource)
 
-        let request = String(decoding: client.data, as: UTF8.self)
+        let request = String(decoding: buffer, as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        startWrite(client, data: Array((handler(request) + "\n").utf8))
-        client.source.cancel()
-    }
+        let reply = Array((handler(request) + "\n").utf8)
 
-    private func startWrite(_ client: Client, data: [UInt8]) {
-        guard clients[client.fd] === client, !client.closed else { return }
-        client.writeData = data
+        guard clients[client.fd] === client,
+              case .handling = client.phase else { return }
+
         client.descriptor.sourceCreated()
-        let writeSource = DispatchSource.makeWriteSource(fileDescriptor: client.fd, queue: queue)
-        client.writeSource = writeSource
+        let writeSource = DispatchSource.makeWriteSource(fileDescriptor: client.fd,
+                                                         queue: listener.queue)
         let descriptor = client.descriptor
+        client.phase = .writing(source: writeSource, data: reply, offset: 0)
         writeSource.setEventHandler { [weak self, weak client] in
             guard let self, let client else { return }
             self.write(client)
@@ -232,25 +277,26 @@ public final class IPCServer {
             descriptor.sourceCancelled()
         }
         writeSource.resume()
+        readSource.cancel()
     }
 
     private func write(_ client: Client) {
-        guard clients[client.fd] === client, !client.closed else { return }
-        while client.writeOffset < client.writeData.count {
-            let n = client.writeData.withUnsafeBytes { ptr -> Int in
+        guard clients[client.fd] === client,
+              case .writing(let writeSource, let data, var offset) = client.phase else { return }
+        while offset < data.count {
+            let n = data.withUnsafeBytes { ptr -> Int in
                 guard let base = ptr.baseAddress else { return -1 }
-                return Darwin.write(client.fd,
-                                    base.advanced(by: client.writeOffset),
-                                    client.writeData.count - client.writeOffset)
+                return Darwin.write(client.fd, base.advanced(by: offset), data.count - offset)
             }
             if n > 0 {
-                client.writeOffset += n
+                offset += n
                 continue
             }
             if n < 0 && errno == EINTR {
                 continue
             }
             if n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) {
+                client.phase = .writing(source: writeSource, data: data, offset: offset)
                 return
             }
             close(client)
@@ -260,41 +306,36 @@ public final class IPCServer {
     }
 
     private func close(_ client: Client) {
-        guard !client.closed else { return }
-        client.closed = true
-        if clients[client.fd] === client {
-            clients.removeValue(forKey: client.fd)
+        let previous = client.phase
+        guard case .closed = previous else {
+            client.phase = .closed
+            if clients[client.fd] === client {
+                clients.removeValue(forKey: client.fd)
+            }
+            client.timer.cancel()
+            switch previous {
+            case .reading(let readSource, _), .handling(let readSource):
+                readSource.cancel()
+            case .writing(let writeSource, _, _):
+                writeSource.cancel()
+            case .closed:
+                break
+            }
+            return
         }
-        client.timer.cancel()
-        client.source.cancel()
-        client.writeSource?.cancel()
     }
 
     var clientCountForTesting: Int {
-        onQueue { clients.count }
-    }
-
-    private func onQueue<T>(_ operation: () throws -> T) rethrows -> T {
-        if DispatchQueue.getSpecific(key: queueKey) == 1 ||
-            (usesMainQueue && Thread.isMainThread) {
-            return try operation()
-        }
-        return try queue.sync(execute: operation)
+        listener.onQueue { clients.count }
     }
 }
 
 /// Public event stream socket:
 /// `EVENT>>DATA\n` pushed to every connected same-UID client.
 public final class EventBroadcaster {
-    private let path: String
-    private let queue: DispatchQueue
-    private let peerValidator: PeerValidator
+    private let listener: UnixSocketListener
     private let writer: SocketWriter
     private let maxClients: Int
-    private let queueKey = DispatchSpecificKey<UInt8>()
-    private let usesMainQueue: Bool
-    private var listener: BoundSocket?
-    private var source: DispatchSourceRead?
     private var clients: [Int32] = []
 
     public init(path: String,
@@ -302,13 +343,9 @@ public final class EventBroadcaster {
                 maxClients: Int = 64,
                 peerValidator: @escaping PeerValidator = SocketSecurity.sameUserPeer,
                 writer: @escaping SocketWriter = writeOnce) {
-        self.path = path
-        self.queue = queue
+        listener = UnixSocketListener(path: path, queue: queue, peerValidator: peerValidator)
         self.maxClients = maxClients
-        self.peerValidator = peerValidator
         self.writer = writer
-        usesMainQueue = queue === DispatchQueue.main
-        queue.setSpecific(key: queueKey, value: 1)
     }
 
     deinit {
@@ -316,85 +353,42 @@ public final class EventBroadcaster {
     }
 
     public func start() throws {
-        try onQueue {
-            guard listener == nil else {
-                throw SecureSocketError.alreadyRunning(path)
+        try listener.start(
+            canAccept: { [weak self] in
+                guard let self else { return false }
+                return self.clients.count < self.maxClients
+            },
+            onAccept: { [weak self] conn in
+                self?.clients.append(conn)
             }
-            let boundSocket = try bindAndListen(path: path)
-            let src = DispatchSource.makeReadSource(fileDescriptor: boundSocket.fd, queue: queue)
-            src.setEventHandler { [weak self] in self?.acceptConnections() }
-            src.setCancelHandler {
-                boundSocket.closeAndUnlink()
-            }
-            listener = boundSocket
-            source = src
-            src.resume()
-        }
+        )
     }
 
     public func stop() {
-        onQueue { stopOnQueue() }
-    }
-
-    private func stopOnQueue() {
-        source?.cancel()
-        listener?.unlinkIfOwned()
-        source = nil
-        for client in clients {
-            close(client)
+        listener.onQueue {
+            listener.stopOnQueue()
+            for client in clients {
+                close(client)
+            }
+            clients.removeAll()
         }
-        clients.removeAll()
-        listener = nil
     }
 
     public func broadcast(_ event: WMEvent) {
-        onQueue { broadcastOnQueue(event) }
-    }
-
-    private func broadcastOnQueue(_ event: WMEvent) {
-        guard !clients.isEmpty else { return }
-        let data = Array((event.line + "\n").utf8)
-        clients.removeAll { conn in
-            let n = writer(conn, data)
-            if n == data.count {
-                return false
-            }
-            close(conn)
-            return true
-        }
-    }
-
-    private func acceptConnections() {
-        guard let fd = listener?.fd else { return }
-        while true {
-            let conn = accept(fd, nil, nil)
-            guard conn >= 0 else {
-                if errno == EAGAIN || errno == EWOULDBLOCK { return }
-                return
-            }
-            do {
-                try setSocketNoSigPipe(conn)
-                guard clients.count < maxClients, peerValidator(conn) else {
-                    close(conn)
-                    continue
+        listener.onQueue {
+            guard !clients.isEmpty else { return }
+            let data = Array((event.line + "\n").utf8)
+            clients.removeAll { conn in
+                if writer(conn, data) == data.count {
+                    return false
                 }
-                try setSocketNonBlocking(conn)
-                clients.append(conn)
-            } catch {
                 close(conn)
+                return true
             }
         }
     }
 
     var clientCountForTesting: Int {
-        onQueue { clients.count }
-    }
-
-    private func onQueue<T>(_ operation: () throws -> T) rethrows -> T {
-        if DispatchQueue.getSpecific(key: queueKey) == 1 ||
-            (usesMainQueue && Thread.isMainThread) {
-            return try operation()
-        }
-        return try queue.sync(execute: operation)
+        listener.onQueue { clients.count }
     }
 }

@@ -6,7 +6,7 @@ import VinduDaemonSupport
 
 @MainActor
 @Observable
-final class OnboardingModel {
+final class OnboardingModel: SystemIntegrationControlling {
     enum Step: Int, CaseIterable, Identifiable {
         case welcome
         case permissions
@@ -59,9 +59,10 @@ final class OnboardingModel {
     private var userModifiedPreferences = false
     private var suppressPreferenceTracking = false
     private let legacyServiceManager: LegacyServiceManager
-    private let loginItemManager: LoginItemManaging
-    private let cliInstaller: CLISymlinkInstaller
-    private let bundledCLIPath: () -> String?
+    let loginItemManager: LoginItemManaging
+    let cliInstaller: CLISymlinkInstaller
+    let bundledCLIPath: () -> String?
+    var cliInstallSuccessFormat: (String) -> String { { "Installed vinductl symlink at \($0)." } }
     private let checkAccessibility: () -> Bool
     private let promptAccessibility: () -> Void
     private let openAccessibilitySettingsAction: () -> Void
@@ -213,36 +214,6 @@ final class OnboardingModel {
         return trusted
     }
 
-    func setLoginItemEnabled(_ enabled: Bool) {
-        errorMessage = nil
-        do {
-            try loginItemManager.setEnabled(enabled)
-            loginItemStatus = loginItemManager.status
-        } catch {
-            errorMessage = "Could not update Login Item: \(error.localizedDescription)"
-            loginItemStatus = loginItemManager.status
-        }
-    }
-
-    func openLoginItemsSettings() {
-        loginItemManager.openSystemSettings()
-    }
-
-    func installCLISymlink() {
-        errorMessage = nil
-        guard let target = bundledCLIPath() else {
-            errorMessage = "Bundled vinductl binary was not found in this app."
-            return
-        }
-        do {
-            let linkPath = try cliInstaller.install(bundledCLIPath: target)
-            cliStatus = cliInstaller.status(bundledCLIPath: target)
-            statusMessage = "Installed vinductl symlink at \(linkPath)."
-        } catch {
-            errorMessage = "\(error)"
-        }
-    }
-
     func selectStep(_ target: Step) {
         errorMessage = nil
         if target != .welcome && !canAdvanceFromWelcome {
@@ -282,23 +253,21 @@ final class OnboardingModel {
         }
     }
 
-    private func applyLivePreferences() {
+    @discardableResult
+    private func applyLivePreferences() -> Bool {
         let diagnostics = applyInitialPreferencesAction(selectedLayout, enableDesktopBar)
-        if !diagnostics.isEmpty {
+        guard diagnostics.isEmpty else {
             errorMessage = diagnostics.map(\.message).joined(separator: "; ")
-        } else {
-            errorMessage = nil
+            return false
         }
+        errorMessage = nil
+        return true
     }
 
     func finish() {
         errorMessage = nil
-        if userModifiedPreferences {
-            let diagnostics = applyInitialPreferencesAction(selectedLayout, enableDesktopBar)
-            if !diagnostics.isEmpty {
-                errorMessage = diagnostics.map(\.message).joined(separator: "; ")
-                return
-            }
+        if userModifiedPreferences, !applyLivePreferences() {
+            return
         }
         stopAccessibilityPolling()
         markCompletedAction()

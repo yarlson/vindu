@@ -104,13 +104,17 @@ extension WindowManager {
             arrangeAllVisible()
             refreshDesktopBar()
         case .pause(let action):
-            switch action {
-            case .toggle: setPaused(!paused)
-            case .on: setPaused(true)
-            case .off: setPaused(false)
-            }
+            applyPause(action)
         }
         return "ok"
+    }
+
+    private func applyPause(_ action: PauseAction) {
+        switch action {
+        case .toggle: setPaused(!paused)
+        case .on: setPaused(true)
+        case .off: setPaused(false)
+        }
     }
 
     /// Executes one dispatcher; returns "ok" or an error string (IPC reply).
@@ -225,11 +229,7 @@ extension WindowManager {
         case .resizewindow:
             break // only meaningful inside a pointer drag
         case .pause(let action):
-            switch action {
-            case .toggle: setPaused(!paused)
-            case .on: setPaused(true)
-            case .off: setPaused(false)
-            }
+            applyPause(action)
         }
         return "ok"
     }

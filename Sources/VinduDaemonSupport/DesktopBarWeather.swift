@@ -47,10 +47,32 @@ public final class DesktopBarWeatherService {
     public static let maxResponseBytes = 64 * 1024
 
     public var onChange: (() -> Void)?
-    public private(set) var current: DesktopBarWeatherInfo?
+    public var current: DesktopBarWeatherInfo? {
+        guard case .active(let session) = state else { return nil }
+        return session.latest?.info
+    }
 
-    private struct Configuration: Equatable {
-        var weather: NativeBarWeather
+    private struct Reading {
+        let info: DesktopBarWeatherInfo
+        let updatedAt: Date
+    }
+
+    private enum FetchState {
+        case idle
+        case inFlight(Task<Void, Never>)
+    }
+
+    private struct ActiveSession {
+        let weather: NativeBarWeather
+        let generation: Int
+        var refreshTimer: Timer?
+        var latest: Reading?
+        var fetch: FetchState = .idle
+    }
+
+    private enum State {
+        case stopped
+        case active(ActiveSession)
     }
 
     private enum FetchResult {
@@ -68,12 +90,8 @@ public final class DesktopBarWeatherService {
     private let callbackQueue: DispatchQueue
     private let log: Logger
     private let now: () -> Date
-    private var configuration: Configuration?
-    private var currentUpdatedAt: Date?
-    private var refreshTimer: Timer?
-    private var request: Task<Void, Never>?
-    private var fetching = false
-    private var generation = 0
+    private var state: State = .stopped
+    private var nextGeneration = 0
 
     public init(session: URLSession = DesktopBarWeatherService.defaultSession(),
                 decodeQueue: DispatchQueue = DispatchQueue(label: "vindu.weather.decode",
@@ -94,37 +112,37 @@ public final class DesktopBarWeatherService {
             return
         }
 
-        let next = Configuration(weather: weather)
-        guard next != configuration else { return }
+        if case .active(let active) = state, active.weather == weather {
+            return
+        }
         stop()
-        configuration = next
+        nextGeneration &+= 1
+        state = .active(ActiveSession(weather: weather, generation: nextGeneration))
         fetchNow()
         scheduleNextRefresh()
     }
 
     public func stop() {
-        let hadWeather = current != nil
-        generation &+= 1
-        request?.cancel()
-        request = nil
-        refreshTimer?.invalidate()
-        refreshTimer = nil
-        configuration = nil
-        fetching = false
-        current = nil
-        currentUpdatedAt = nil
+        guard case .active(let active) = state else { return }
+        let hadWeather = active.latest != nil
+        if case .inFlight(let task) = active.fetch {
+            task.cancel()
+        }
+        active.refreshTimer?.invalidate()
+        state = .stopped
         if hadWeather {
             onChange?()
         }
     }
 
     private func scheduleNextRefresh() {
-        refreshTimer?.invalidate()
-        guard let configuration else { return }
-        let interval = TimeInterval(configuration.weather.refreshMinutes * 60)
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
+        guard case .active(var active) = state else { return }
+        active.refreshTimer?.invalidate()
+        let interval = TimeInterval(active.weather.refreshMinutes * 60)
+        active.refreshTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
             self?.refreshDue()
         }
+        state = .active(active)
     }
 
     func refreshDue() {
@@ -133,26 +151,25 @@ public final class DesktopBarWeatherService {
     }
 
     private func fetchNow() {
-        guard !fetching,
-              let configuration,
-              let url = Self.url(for: configuration.weather) else {
+        guard case .active(var active) = state,
+              case .idle = active.fetch,
+              let url = Self.url(for: active.weather) else {
             return
         }
 
-        fetching = true
-        let generation = generation
+        let generation = active.generation
+        let weather = active.weather
         let session = session
         let request = Task { [weak self] in
             let streamResult = await Self.collect(session: session, url: url)
-            self?.finish(streamResult,
-                         configuration: configuration,
-                         generation: generation)
+            self?.finish(streamResult, weather: weather, generation: generation)
         }
-        self.request = request
+        active.fetch = .inFlight(request)
+        state = .active(active)
     }
 
     private func finish(_ streamResult: StreamResult,
-                        configuration: Configuration,
+                        weather: NativeBarWeather,
                         generation: Int) {
         decodeQueue.async {
             let result: FetchResult
@@ -163,34 +180,32 @@ public final class DesktopBarWeatherService {
                 result = .failure(message)
             }
             self.callbackQueue.async {
-                guard self.generation == generation,
-                      self.configuration == configuration else {
+                guard case .active(var active) = self.state,
+                      active.generation == generation,
+                      active.weather == weather else {
                     return
                 }
-                self.fetching = false
-                self.request = nil
+                active.fetch = .idle
+                var changed = false
                 switch result {
-                case .success(let weather):
-                    self.currentUpdatedAt = self.now()
-                    if self.current != weather {
-                        self.current = weather
-                        self.onChange?()
-                    }
+                case .success(let info):
+                    changed = active.latest?.info != info
+                    active.latest = Reading(info: info, updatedAt: self.now())
                 case .failure(let message):
                     self.log("weather: \(message)")
-                    self.expireStaleWeather(configuration.weather)
+                    let maximumAge = TimeInterval(weather.refreshMinutes * 60 * 2)
+                    if let latest = active.latest,
+                       self.now().timeIntervalSince(latest.updatedAt) >= maximumAge {
+                        active.latest = nil
+                        changed = true
+                    }
+                }
+                self.state = .active(active)
+                if changed {
+                    self.onChange?()
                 }
             }
         }
-    }
-
-    private func expireStaleWeather(_ weather: NativeBarWeather) {
-        let maximumAge = TimeInterval(weather.refreshMinutes * 60 * 2)
-        guard current != nil, let currentUpdatedAt,
-              now().timeIntervalSince(currentUpdatedAt) >= maximumAge else { return }
-        current = nil
-        self.currentUpdatedAt = nil
-        onChange?()
     }
 
     public static func defaultSession() -> URLSession {

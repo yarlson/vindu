@@ -8,6 +8,54 @@ enum DaemonStartResult: Equatable {
 }
 
 final class DaemonCoordinator {
+    private struct ControlPlane {
+        let ipc: IPCServer
+        let events: EventBroadcaster
+        let watcher: ConfigWatcher
+
+        func stop() {
+            watcher.stop()
+            ipc.stop()
+            events.stop()
+        }
+    }
+
+    private enum AccessibilityState {
+        case unknown
+        case requested
+        case granted
+    }
+
+    private enum RuntimePhase {
+        case configurationOnly(accessibility: AccessibilityState)
+        case waitingForAccessibility(accessibility: AccessibilityState, wroteCanonicalDefault: Bool)
+        case running(WindowManager)
+
+        var windowManager: WindowManager? {
+            guard case .running(let manager) = self else { return nil }
+            return manager
+        }
+
+        var daemonState: ConfigDaemonState {
+            switch self {
+            case .configurationOnly: return .configurationOnly
+            case .waitingForAccessibility: return .waitingForAccessibility
+            case .running: return .running
+            }
+        }
+    }
+
+    private enum LifecycleState {
+        case idle
+        case active(ControlPlane, RuntimePhase)
+        case shuttingDown
+    }
+
+    private struct PendingSaveEcho {
+        let data: Data
+        let savedAt: CFAbsoluteTime
+    }
+
     var onStateChanged: (() -> Void)?
     var onOpenSettings: (() -> Void)?
 
@@ -15,16 +63,8 @@ final class DaemonCoordinator {
     private let usesDefaultPath: Bool
     private let requestAccessibility: () -> Void
     private let terminateApplication: () -> Void
-    private var ipc: IPCServer?
-    private var events: EventBroadcaster?
-    private var watcher: ConfigWatcher?
-    private var windowManager: WindowManager?
-    private var accessibilityRequested = false
-    private var accessibilityGranted = false
-    private var shuttingDown = false
-    private var wroteCanonicalDefault = false
-    private var lastSavedAt = 0.0
-    private var lastSavedData: Data?
+    private var lifecycle: LifecycleState = .idle
+    private var pendingSaveEcho: PendingSaveEcho?
     private(set) var lastStartFailedDueToRunningInstance = false
 
     init(configPath: String,
@@ -40,29 +80,27 @@ final class DaemonCoordinator {
     var configPath: String { controller.path }
     var activeSnapshot: ConfigurationSnapshot? { controller.activeSnapshot }
     var currentStatus: ConfigStatus { controller.status(daemonState: daemonState) }
-    var isWaitingForAccessibility: Bool { windowManager == nil && controller.activeSnapshot != nil }
+    var isWaitingForAccessibility: Bool { daemonState == .waitingForAccessibility }
     var connectedMonitorNames: [String] {
-        windowManager?.monitorMgr.monitors.map(\.name) ?? []
+        activeWindowManager?.monitorMgr.monitors.map(\.name) ?? []
     }
 
     func start() -> DaemonStartResult {
         lastStartFailedDueToRunningInstance = false
+        let eventBroadcaster = EventBroadcaster(path: VinduPaths.eventSocketPath)
+        let server = IPCServer(path: VinduPaths.commandSocketPath) { [weak self] request in
+            self?.handleIPC(request) ?? "err: shutting down"
+        }
         do {
-            let eventBroadcaster = EventBroadcaster(path: VinduPaths.eventSocketPath)
             try eventBroadcaster.start()
-            events = eventBroadcaster
-
-            let server = IPCServer(path: VinduPaths.commandSocketPath) { [weak self] request in
-                self?.handleIPC(request) ?? "err: shutting down"
-            }
             try server.start()
-            ipc = server
         } catch {
             if case SecureSocketError.alreadyRunning = error {
                 lastStartFailedDueToRunningInstance = true
             }
             log("\(error)")
-            stopControlPlane()
+            server.stop()
+            eventBroadcaster.stop()
             return .failed(exitStatus: Self.startupExitStatus(for: error))
         }
 
@@ -70,15 +108,15 @@ final class DaemonCoordinator {
             ? controller.loadDefault(legacyPath: VinduPaths.legacyConfigPath,
                                      canonicalDefault: Data(defaultConfigTemplate.utf8))
             : controller.loadExplicit()
-        wroteCanonicalDefault = controller.lastLoadWroteCanonicalDefault
 
         let configWatcher = ConfigWatcher(path: controller.path) { [weak self] in
             self?.reloadFromWatcher()
         }
         configWatcher.start()
-        watcher = configWatcher
 
-        handleActivation(result)
+        let controlPlane = ControlPlane(ipc: server, events: eventBroadcaster, watcher: configWatcher)
+        lifecycle = .active(controlPlane, .configurationOnly(accessibility: .unknown))
+        handleActivation(result, wroteCanonicalDefault: controller.lastLoadWroteCanonicalDefault)
         return .running
     }
 
@@ -90,9 +128,23 @@ final class DaemonCoordinator {
     }
 
     func accessibilityDidBecomeAvailable() {
-        guard !shuttingDown else { return }
-        accessibilityGranted = true
-        startWindowManagerIfReady()
+        guard case .active(let controlPlane, let phase) = lifecycle else { return }
+        switch phase {
+        case .configurationOnly:
+            lifecycle = .active(controlPlane, .configurationOnly(accessibility: .granted))
+        case .waitingForAccessibility(_, let wroteDefault):
+            if let snapshot = controller.activeSnapshot {
+                startWindowManager(snapshot: snapshot,
+                                   wroteCanonicalDefault: wroteDefault,
+                                   controlPlane: controlPlane)
+            } else {
+                lifecycle = .active(controlPlane,
+                                    .waitingForAccessibility(accessibility: .granted,
+                                                             wroteCanonicalDefault: wroteDefault))
+            }
+        case .running:
+            break
+        }
         onStateChanged?()
     }
 
@@ -100,64 +152,83 @@ final class DaemonCoordinator {
     func saveConfiguration(_ snapshot: ConfigurationSnapshot) -> ConfigurationActivationResult {
         let result = controller.save(snapshot)
         if case .activated(let saved) = result {
-            lastSavedAt = CFAbsoluteTimeGetCurrent()
-            lastSavedData = Data(ConfigurationSerializer.serialize(saved).utf8)
+            pendingSaveEcho = PendingSaveEcho(
+                data: Data(ConfigurationSerializer.serialize(saved).utf8),
+                savedAt: CFAbsoluteTimeGetCurrent()
+            )
         }
-        handleActivation(result)
+        handleActivation(result, wroteCanonicalDefault: false)
         return result
     }
 
     func shutdown() {
-        guard !shuttingDown else { return }
-        shuttingDown = true
-        windowManager?.shutdownRuntime()
-        windowManager = nil
-        stopControlPlane()
-        log("exiting")
-        terminateApplication()
+        let previous = lifecycle
+        guard case .shuttingDown = previous else {
+            lifecycle = .shuttingDown
+            if case .active(let controlPlane, let phase) = previous {
+                phase.windowManager?.shutdownRuntime()
+                controlPlane.stop()
+            }
+            log("exiting")
+            terminateApplication()
+            return
+        }
     }
 
-    private func stopControlPlane() {
-        watcher?.stop()
-        watcher = nil
-        ipc?.stop()
-        ipc = nil
-        events?.stop()
-        events = nil
-    }
-
-    private func handleActivation(_ result: ConfigurationActivationResult) {
+    private func handleActivation(_ result: ConfigurationActivationResult,
+                                  wroteCanonicalDefault: Bool) {
         switch result {
         case .activated(let snapshot):
-            if let windowManager {
+            guard case .active(let controlPlane, let phase) = lifecycle else { break }
+            switch phase {
+            case .running(let windowManager):
                 windowManager.applyConfiguration(snapshot)
-            } else {
-                requestAccessibilityIfNeeded()
-                startWindowManagerIfReady()
+            case .configurationOnly(let accessibility):
+                activateBeforeRunning(snapshot: snapshot,
+                                      accessibility: accessibility,
+                                      wroteCanonicalDefault: wroteCanonicalDefault,
+                                      controlPlane: controlPlane)
+            case .waitingForAccessibility(let accessibility, let priorWroteDefault):
+                activateBeforeRunning(snapshot: snapshot,
+                                      accessibility: accessibility,
+                                      wroteCanonicalDefault: priorWroteDefault || wroteCanonicalDefault,
+                                      controlPlane: controlPlane)
             }
-        case .configurationOnly(let diagnostics):
-            report(diagnostics)
-        case .rejected(let diagnostics):
+        case .configurationOnly(let diagnostics), .rejected(let diagnostics):
             report(diagnostics)
         }
         onStateChanged?()
     }
 
-    private func requestAccessibilityIfNeeded() {
-        guard !accessibilityGranted, !accessibilityRequested else { return }
-        accessibilityRequested = true
-        requestAccessibility()
+    private func activateBeforeRunning(snapshot: ConfigurationSnapshot,
+                                       accessibility: AccessibilityState,
+                                       wroteCanonicalDefault: Bool,
+                                       controlPlane: ControlPlane) {
+        switch accessibility {
+        case .unknown:
+            lifecycle = .active(controlPlane,
+                                .waitingForAccessibility(accessibility: .requested,
+                                                         wroteCanonicalDefault: wroteCanonicalDefault))
+            requestAccessibility()
+        case .requested:
+            lifecycle = .active(controlPlane,
+                                .waitingForAccessibility(accessibility: .requested,
+                                                         wroteCanonicalDefault: wroteCanonicalDefault))
+        case .granted:
+            startWindowManager(snapshot: snapshot,
+                               wroteCanonicalDefault: wroteCanonicalDefault,
+                               controlPlane: controlPlane)
+        }
     }
 
-    private func startWindowManagerIfReady() {
-        guard accessibilityGranted,
-              windowManager == nil,
-              let snapshot = controller.activeSnapshot else { return }
+    private func startWindowManager(snapshot: ConfigurationSnapshot,
+                                    wroteCanonicalDefault: Bool,
+                                    controlPlane: ControlPlane) {
         let manager = WindowManager(
             configuration: snapshot,
             configPath: controller.path,
             wroteCanonicalDefault: wroteCanonicalDefault,
-            broadcastEvent: { [weak self] event in self?.events?.broadcast(event) },
+            broadcastEvent: { [weak self] event in self?.broadcastEvent(event) },
             runtimeWarningsChanged: { [weak self] warnings in
                 self?.controller.replaceRuntimeWarnings(warnings)
                 self?.onStateChanged?()
@@ -166,17 +237,22 @@ final class DaemonCoordinator {
             focusDesktop: activateFinder,
             openSettings: { [weak self] in self?.onOpenSettings?() }
         )
-        windowManager = manager
+        lifecycle = .active(controlPlane, .running(manager))
         manager.bootstrap()
         onStateChanged?()
     }
 
+    private func broadcastEvent(_ event: WMEvent) {
+        guard case .active(let controlPlane, _) = lifecycle else { return }
+        controlPlane.events.broadcast(event)
+    }
+
     private func reloadFromWatcher() {
-        if let lastSavedData,
-           CFAbsoluteTimeGetCurrent() - lastSavedAt < 1.5,
+        if let echo = pendingSaveEcho,
+           CFAbsoluteTimeGetCurrent() - echo.savedAt < 1.5,
            let current = try? Data(contentsOf: URL(fileURLWithPath: controller.path)),
-           current == lastSavedData {
-            self.lastSavedData = nil
+           current == echo.data {
+            pendingSaveEcho = nil
             return
         }
         _ = reloadConfiguration()
@@ -185,7 +261,7 @@ final class DaemonCoordinator {
     @discardableResult
     private func reloadConfiguration() -> Bool {
         let result = controller.reload()
-        handleActivation(result)
+        handleActivation(result, wroteCanonicalDefault: false)
         if case .activated = result {
             return true
         }
@@ -205,7 +281,7 @@ final class DaemonCoordinator {
         case "config reload":
             return reloadConfiguration() ? "ok" : "err: config reload failed"
         default:
-            guard let windowManager else {
+            guard let windowManager = activeWindowManager else {
                 return "err: vindu has no active configuration"
             }
             return windowManager.handleIPC(raw)
@@ -228,10 +304,16 @@ final class DaemonCoordinator {
         return lines.joined(separator: "\n")
     }
 
+    private var activeWindowManager: WindowManager? {
+        guard case .active(_, let phase) = lifecycle else { return nil }
+        return phase.windowManager
+    }
+
     private var daemonState: ConfigDaemonState {
-        if windowManager != nil { return .running }
-        if controller.activeSnapshot != nil { return .waitingForAccessibility }
-        return .configurationOnly
+        if case .active(_, let phase) = lifecycle {
+            return phase.daemonState
+        }
+        return controller.activeSnapshot != nil ? .waitingForAccessibility : .configurationOnly
     }
 
     private func report(_ diagnostics: [LocatedConfigDiagnostic]) {

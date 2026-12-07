@@ -2,66 +2,97 @@ import AppKit
 import VinduCore
 
 extension WindowManager {
-    enum DragKind { case move, resize }
-    enum DragSource { case binding, native }
+    enum DragSession {
+        case bindingMove(id: WindowID, startPoint: CGPoint, startFrame: CGRect, lastSwapTarget: WindowID?)
+        case bindingResize(id: WindowID, startPoint: CGPoint, startFrame: CGRect, lastPoint: CGPoint)
+        /// Native drags engage only once the window actually moves or resizes, so
+        /// clicks and in-window drags (text selection) never trigger re-tiling.
+        case nativePending(id: WindowID, startFrame: CGRect)
+        case nativeMoving(id: WindowID, startFrame: CGRect, lastSwapTarget: WindowID?)
+        case nativeResizing(id: WindowID, startFrame: CGRect)
 
-    struct DragSession {
-        let id: WindowID
-        let kind: DragKind
-        let source: DragSource
-        let startPoint: CGPoint
-        let startFrame: CGRect
-        /// Native drags engage only once the window actually moves, so clicks
-        /// and in-window drags (text selection) never trigger re-tiling.
-        var engaged: Bool
-        var sawResize = false
-        var lastSwapTarget: WindowID?
-        var lastPoint: CGPoint
+        var id: WindowID {
+            switch self {
+            case .bindingMove(let id, _, _, _),
+                 .bindingResize(let id, _, _, _),
+                 .nativePending(let id, _),
+                 .nativeMoving(let id, _, _),
+                 .nativeResizing(let id, _):
+                return id
+            }
+        }
+
+        var lastSwapTarget: WindowID? {
+            switch self {
+            case .bindingMove(_, _, _, let target), .nativeMoving(_, _, let target):
+                return target
+            case .bindingResize, .nativePending, .nativeResizing:
+                return nil
+            }
+        }
+
+        mutating func setLastSwapTarget(_ target: WindowID?) {
+            switch self {
+            case .bindingMove(let id, let startPoint, let startFrame, _):
+                self = .bindingMove(id: id, startPoint: startPoint, startFrame: startFrame,
+                                    lastSwapTarget: target)
+            case .nativeMoving(let id, let startFrame, _):
+                self = .nativeMoving(id: id, startFrame: startFrame, lastSwapTarget: target)
+            case .bindingResize, .nativePending, .nativeResizing:
+                break
+            }
+        }
     }
 
     func handleDrag(drag kind: PointerDrag, point: CGPoint, phase: HotkeyTap.DragPhase) {
         switch phase {
         case .began:
             guard let id = bridge.windowID(at: point), let state = windows[id] else { return }
-            let dragKind: DragKind = kind == .resize ? .resize : .move
             geometry.cancel(id)
-            drag = DragSession(id: id, kind: dragKind, source: .binding, startPoint: point,
-                               startFrame: state.targetFrame, engaged: true, lastPoint: point)
+            if kind == .resize {
+                drag = .bindingResize(id: id, startPoint: point, startFrame: state.targetFrame,
+                                      lastPoint: point)
+            } else {
+                drag = .bindingMove(id: id, startPoint: point, startFrame: state.targetFrame,
+                                    lastSwapTarget: nil)
+            }
             focusWindow(id)
         case .moved:
-            guard var session = drag, session.source == .binding,
-                  let state = windows[session.id] else { return }
+            guard let session = drag else { return }
             let now = CFAbsoluteTimeGetCurrent()
-            guard now - lastDragApply > 0.02 else { return }
-            lastDragApply = now
-            let dx = point.x - session.startPoint.x
-            let dy = point.y - session.startPoint.y
-
-            if state.floating {
-                var frame = session.startFrame
-                if session.kind == .move {
-                    frame.origin.x += dx
-                    frame.origin.y += dy
+            switch session {
+            case .bindingMove(let id, let startPoint, let startFrame, _):
+                guard let state = windows[id], now - lastDragApply > 0.02 else { return }
+                lastDragApply = now
+                var frame = startFrame
+                frame.origin.x += point.x - startPoint.x
+                frame.origin.y += point.y - startPoint.y
+                if state.floating {
+                    applyFloatingFrame(state, frame)
                 } else {
-                    frame.size.width = max(120, frame.width + dx)
-                    frame.size.height = max(90, frame.height + dy)
+                    guard isValidWindowFrame(frame) else { return }
+                    state.targetFrame = frame
+                    geometry.submitFrame(frame, for: id)
+                    liveSwapDuringDrag(at: point)
                 }
-                applyFloatingFrame(state, frame)
-            } else if session.kind == .move {
-                var frame = session.startFrame
-                frame.origin.x += dx
-                frame.origin.y += dy
-                guard isValidWindowFrame(frame) else { return }
-                state.targetFrame = frame
-                geometry.submitFrame(frame, for: session.id)
-                liveSwapDuringDrag(at: point)
-            } else {
-                let ddx = point.x - session.lastPoint.x
-                let ddy = point.y - session.lastPoint.y
-                session.lastPoint = point
-                drag = session
-                resizeTiledBy(session.id, dx: ddx, dy: ddy)
-                arrange(workspace(forID: state.workspace))
+            case .bindingResize(let id, let startPoint, let startFrame, let lastPoint):
+                guard let state = windows[id], now - lastDragApply > 0.02 else { return }
+                lastDragApply = now
+                if state.floating {
+                    var frame = startFrame
+                    frame.size.width = max(120, frame.width + point.x - startPoint.x)
+                    frame.size.height = max(90, frame.height + point.y - startPoint.y)
+                    applyFloatingFrame(state, frame)
+                } else {
+                    let ddx = point.x - lastPoint.x
+                    let ddy = point.y - lastPoint.y
+                    drag = .bindingResize(id: id, startPoint: startPoint, startFrame: startFrame,
+                                          lastPoint: point)
+                    resizeTiledBy(id, dx: ddx, dy: ddy)
+                    arrange(workspace(forID: state.workspace))
+                }
+            case .nativePending, .nativeMoving, .nativeResizing:
+                return
             }
         case .ended:
             finishDrag(at: point)
@@ -77,18 +108,18 @@ extension WindowManager {
                   let id = bridge.windowID(at: point),
                   let state = windows[id], !state.floating, !state.hidden,
                   !state.minimized else { return }
-            drag = DragSession(id: id, kind: .move, source: .native, startPoint: point,
-                               startFrame: state.targetFrame, engaged: false, lastPoint: point)
+            drag = .nativePending(id: id, startFrame: state.targetFrame)
         case .moved:
-            guard let session = drag, session.source == .native,
-                  session.engaged, !session.sawResize else { return }
+            guard case .nativeMoving = drag else { return }
             liveSwapDuringDrag(at: point)
         case .ended:
-            guard let session = drag, session.source == .native else { return }
-            if session.engaged {
-                finishDrag(at: point)
-            } else {
+            switch drag {
+            case .nativePending:
                 drag = nil
+            case .nativeMoving, .nativeResizing:
+                finishDrag(at: point)
+            case .bindingMove, .bindingResize, nil:
+                break
             }
         }
     }
@@ -100,7 +131,7 @@ extension WindowManager {
         let ws = workspace(forID: state.workspace)
         if let last = session.lastSwapTarget,
            !(windows[last]?.targetFrame.contains(point) ?? false) {
-            session.lastSwapTarget = nil
+            session.setLastSwapTarget(nil)
             drag = session
         }
         let target = ws.tiled.first { other in
@@ -112,7 +143,7 @@ extension WindowManager {
         }
         guard let target else { return }
         ws.swapTiled(session.id, target)
-        session.lastSwapTarget = target
+        session.setLastSwapTarget(target)
         drag = session
         arrange(ws, excluding: session.id)
     }
@@ -127,13 +158,13 @@ extension WindowManager {
             state.floatFrame = state.targetFrame
             return
         }
-        if session.sawResize {
+        if case .nativeResizing(_, let startFrame) = session {
             // Native edge-resize of a tiled window: adopt the user's size
             // intent into the split ratios, then snap everything to the grid.
             let current = state.observedFrame
             resizeTiledBy(session.id,
-                          dx: current.width - session.startFrame.width,
-                          dy: current.height - session.startFrame.height)
+                          dx: current.width - startFrame.width,
+                          dy: current.height - startFrame.height)
             arrange(workspace(forID: state.workspace))
             return
         }

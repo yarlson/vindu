@@ -128,10 +128,7 @@ struct LayoutSettingsView: View {
                         get: { layout.kind },
                         set: { kind in
                             withAnimation(VinduMotion.snappy) {
-                                model.updateLayout {
-                                    LayoutConfiguration(kind: kind, innerGap: $0.innerGap, outerGap: $0.outerGap,
-                                                        dwindle: $0.dwindle, master: $0.master)
-                                }
+                                model.updateLayout { $0.updating(kind: kind) }
                             }
                         }
                     )) {
@@ -147,10 +144,7 @@ struct LayoutSettingsView: View {
                             Slider(value: Binding(
                                 get: { layout.innerGap },
                                 set: { gap in
-                                    model.updateLayout {
-                                        LayoutConfiguration(kind: $0.kind, innerGap: gap.rounded(), outerGap: $0.outerGap,
-                                                            dwindle: $0.dwindle, master: $0.master)
-                                    }
+                                    model.updateLayout { $0.updating(innerGap: gap.rounded()) }
                                 }
                             ), in: 0...48, step: 1)
                         }
@@ -159,10 +153,7 @@ struct LayoutSettingsView: View {
                             Slider(value: Binding(
                                 get: { layout.outerGap },
                                 set: { gap in
-                                    model.updateLayout {
-                                        LayoutConfiguration(kind: $0.kind, innerGap: $0.innerGap, outerGap: gap.rounded(),
-                                                            dwindle: $0.dwindle, master: $0.master)
-                                    }
+                                    model.updateLayout { $0.updating(outerGap: gap.rounded()) }
                                 }
                             ), in: 0...64, step: 1)
                         }
@@ -178,13 +169,7 @@ struct LayoutSettingsView: View {
                                     get: { layout.master.primaryFraction },
                                     set: { frac in
                                         model.updateLayout {
-                                            LayoutConfiguration(
-                                                kind: $0.kind, innerGap: $0.innerGap, outerGap: $0.outerGap,
-                                                dwindle: $0.dwindle,
-                                                master: MasterConfiguration(primaryFraction: frac,
-                                                                            primaryPosition: $0.master.primaryPosition,
-                                                                            newWindowPosition: $0.master.newWindowPosition)
-                                            )
+                                            $0.updating(master: $0.master.updating(primaryFraction: frac))
                                         }
                                     }
                                 ), in: 0.25...0.75, step: 0.05)
@@ -193,13 +178,7 @@ struct LayoutSettingsView: View {
                                 get: { layout.master.primaryPosition },
                                 set: { pos in
                                     model.updateLayout {
-                                        LayoutConfiguration(
-                                            kind: $0.kind, innerGap: $0.innerGap, outerGap: $0.outerGap,
-                                            dwindle: $0.dwindle,
-                                            master: MasterConfiguration(primaryFraction: $0.master.primaryFraction,
-                                                                        primaryPosition: pos,
-                                                                        newWindowPosition: $0.master.newWindowPosition)
-                                        )
+                                        $0.updating(master: $0.master.updating(primaryPosition: pos))
                                     }
                                 }
                             )) {
@@ -226,13 +205,7 @@ struct LayoutSettingsView: View {
                             Slider(value: Binding(
                                 get: { border.width },
                                 set: { width in
-                                    model.updateFocusBorder {
-                                        FocusBorderConfiguration(width: width.rounded(),
-                                                                 fallbackCornerRadius: $0.fallbackCornerRadius,
-                                                                 activeColors: $0.activeColors,
-                                                                 activeAngle: $0.activeAngle,
-                                                                 modeColors: $0.modeColors)
-                                    }
+                                    model.updateFocusBorder { $0.updating(width: width.rounded()) }
                                 }
                             ), in: 0...10, step: 1)
                         }
@@ -241,13 +214,7 @@ struct LayoutSettingsView: View {
                             Slider(value: Binding(
                                 get: { border.activeAngle },
                                 set: { angle in
-                                    model.updateFocusBorder {
-                                        FocusBorderConfiguration(width: $0.width,
-                                                                 fallbackCornerRadius: $0.fallbackCornerRadius,
-                                                                 activeColors: $0.activeColors,
-                                                                 activeAngle: min(angle.rounded(), 359),
-                                                                 modeColors: $0.modeColors)
-                                    }
+                                    model.updateFocusBorder { $0.updating(activeAngle: min(angle.rounded(), 359)) }
                                 }
                             ), in: 0...355, step: 5)
                         }
@@ -261,11 +228,7 @@ struct LayoutSettingsView: View {
                                     model.updateFocusBorder { current in
                                         var colors = current.activeColors
                                         colors[0] = ConfigurationColor(nsColor: NSColor(next))
-                                        return FocusBorderConfiguration(width: current.width,
-                                                                        fallbackCornerRadius: current.fallbackCornerRadius,
-                                                                        activeColors: colors,
-                                                                        activeAngle: current.activeAngle,
-                                                                        modeColors: current.modeColors)
+                                        return current.updating(activeColors: colors)
                                     }
                                 }
                             ), supportsOpacity: true)
@@ -278,11 +241,7 @@ struct LayoutSettingsView: View {
                                         var colors = current.activeColors
                                         guard colors.indices.contains(1) else { return current }
                                         colors[1] = ConfigurationColor(nsColor: NSColor(next))
-                                        return FocusBorderConfiguration(width: current.width,
-                                                                        fallbackCornerRadius: current.fallbackCornerRadius,
-                                                                        activeColors: colors,
-                                                                        activeAngle: current.activeAngle,
-                                                                        modeColors: current.modeColors)
+                                        return current.updating(activeColors: colors)
                                     }
                                 }
                             ), supportsOpacity: true)
@@ -298,11 +257,7 @@ struct LayoutSettingsView: View {
                                         } else {
                                             colors[0] = ConfigurationColor(nsColor: NSColor(next))
                                         }
-                                        return FocusBorderConfiguration(width: current.width,
-                                                                        fallbackCornerRadius: current.fallbackCornerRadius,
-                                                                        activeColors: current.activeColors,
-                                                                        activeAngle: current.activeAngle,
-                                                                        modeColors: colors)
+                                        return current.updating(modeColors: colors)
                                     }
                                 }
                             ), supportsOpacity: true)

@@ -6,8 +6,7 @@ import VinduCore
 struct BarSettingsView: View {
     @Bindable var model: SettingsModel
     @State private var draggedItem: NativeBarItem?
-    @State private var targetedZone: BarZone?
-    @State private var targetedDock = false
+    @State private var dropHighlight: BarDropHighlight?
     @State private var lastReorderAt: Date = .distantPast
     @State private var dragEndMonitor: Any?
 
@@ -59,8 +58,7 @@ struct BarSettingsView: View {
 
     private func finishDragSession() {
         draggedItem = nil
-        targetedZone = nil
-        targetedDock = false
+        dropHighlight = nil
         model.commitPendingBarReorder()
     }
 
@@ -76,20 +74,7 @@ struct BarSettingsView: View {
             Toggle("Enabled", isOn: Binding(
                 get: { bar.enabled },
                 set: { enabled in
-                    model.updateBar { current in
-                        NativeBarConfiguration(
-                            enabled: enabled,
-                            position: current.position,
-                            height: current.height,
-                            left: current.left,
-                            center: current.center,
-                            right: current.right,
-                            colors: current.colors,
-                            workspaceAppIcon: current.workspaceAppIcon,
-                            weather: current.weather,
-                            plugins: current.plugins
-                        )
-                    }
+                    model.updateBar { $0.updating(enabled: enabled) }
                 }
             ))
             .toggleStyle(.switch)
@@ -151,20 +136,21 @@ struct BarSettingsView: View {
             .contentShape(Rectangle())
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(targetedDock ? Color.red.opacity(0.12) : Color.primary.opacity(0.04))
+                    .fill(dropHighlight == .dock ? Color.red.opacity(0.12) : Color.primary.opacity(0.04))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(targetedDock ? Color.red.opacity(0.6) : Color.primary.opacity(0.08),
+                    .strokeBorder(dropHighlight == .dock ? Color.red.opacity(0.6) : Color.primary.opacity(0.08),
                                   style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
             )
             .onDrop(
                 of: [.plainText],
-                delegate: BarDockDropDelegate(
+                delegate: BarItemDropDelegate(
+                    target: .dock,
                     model: model,
                     draggedItem: $draggedItem,
-                    targetedZone: $targetedZone,
-                    targetedDock: $targetedDock
+                    dropHighlight: $dropHighlight,
+                    lastReorderAt: $lastReorderAt
                 )
             )
         }
@@ -174,7 +160,7 @@ struct BarSettingsView: View {
 
     private func zoneContainer(_ zone: BarZone) -> some View {
         let items = model.barItems(in: zone)
-        let isTargeted = targetedZone == zone
+        let isTargeted = dropHighlight == .zone(zone)
         return VStack(alignment: .leading, spacing: 6) {
             Text(zone.title.uppercased())
                 .font(.system(size: 10, weight: .semibold, design: .rounded))
@@ -191,13 +177,11 @@ struct BarSettingsView: View {
                         barPill(item, placed: true)
                             .onDrop(
                                 of: [.plainText],
-                                delegate: BarPillDropDelegate(
-                                    zone: zone,
-                                    targetItem: item,
+                                delegate: BarItemDropDelegate(
+                                    target: .pill(zone: zone, item: item),
                                     model: model,
                                     draggedItem: $draggedItem,
-                                    targetedZone: $targetedZone,
-                                    targetedDock: $targetedDock,
+                                    dropHighlight: $dropHighlight,
                                     lastReorderAt: $lastReorderAt
                                 )
                             )
@@ -220,12 +204,11 @@ struct BarSettingsView: View {
         )
         .onDrop(
             of: [.plainText],
-            delegate: BarZoneDropDelegate(
-                zone: zone,
+            delegate: BarItemDropDelegate(
+                target: .zone(zone),
                 model: model,
                 draggedItem: $draggedItem,
-                targetedZone: $targetedZone,
-                targetedDock: $targetedDock,
+                dropHighlight: $dropHighlight,
                 lastReorderAt: $lastReorderAt
             )
         )
@@ -307,14 +290,7 @@ struct BarSettingsView: View {
                     Picker("", selection: Binding(
                         get: { bar.position },
                         set: { position in
-                            model.updateBar { current in
-                                NativeBarConfiguration(
-                                    enabled: current.enabled, position: position, height: current.height,
-                                    left: current.left, center: current.center, right: current.right,
-                                    colors: current.colors, workspaceAppIcon: current.workspaceAppIcon,
-                                    weather: current.weather, plugins: current.plugins
-                                )
-                            }
+                            model.updateBar { $0.updating(position: position) }
                         }
                     )) {
                         Text("Top").tag(BarPosition.top)
@@ -331,14 +307,8 @@ struct BarSettingsView: View {
                         Toggle("Auto", isOn: Binding(
                             get: { bar.height == .automatic },
                             set: { isAuto in
-                                model.updateBar { current in
-                                    NativeBarConfiguration(
-                                        enabled: current.enabled, position: current.position,
-                                        height: isAuto ? .automatic : .points(30),
-                                        left: current.left, center: current.center, right: current.right,
-                                        colors: current.colors, workspaceAppIcon: current.workspaceAppIcon,
-                                        weather: current.weather, plugins: current.plugins
-                                    )
+                                model.updateBar {
+                                    $0.updating(height: isAuto ? .automatic : .points(30))
                                 }
                             }
                         ))
@@ -346,14 +316,8 @@ struct BarSettingsView: View {
                             Stepper("\(pts) pt", value: Binding(
                                 get: { pts },
                                 set: { next in
-                                    model.updateBar { current in
-                                        NativeBarConfiguration(
-                                            enabled: current.enabled, position: current.position,
-                                            height: .points(min(max(next, 16), 96)),
-                                            left: current.left, center: current.center, right: current.right,
-                                            colors: current.colors, workspaceAppIcon: current.workspaceAppIcon,
-                                            weather: current.weather, plugins: current.plugins
-                                        )
+                                    model.updateBar {
+                                        $0.updating(height: .points(min(max(next, 16), 96)))
                                     }
                                 }
                             ), in: 16...96)
@@ -399,19 +363,12 @@ struct BarSettingsView: View {
                                  inactive: ConfigurationColor? = nil,
                                  active: ConfigurationColor? = nil) {
         model.updateBar { current in
-            NativeBarConfiguration(
-                enabled: current.enabled, position: current.position, height: current.height,
-                left: current.left, center: current.center, right: current.right,
-                colors: NativeBarColors(
-                    background: background ?? current.colors.background,
-                    foreground: foreground ?? current.colors.foreground,
-                    inactive: inactive ?? current.colors.inactive,
-                    active: active ?? current.colors.active
-                ),
-                workspaceAppIcon: current.workspaceAppIcon,
-                weather: current.weather,
-                plugins: current.plugins
-            )
+            current.updating(colors: NativeBarColors(
+                background: background ?? current.colors.background,
+                foreground: foreground ?? current.colors.foreground,
+                inactive: inactive ?? current.colors.inactive,
+                active: active ?? current.colors.active
+            ))
         }
     }
 
@@ -424,16 +381,8 @@ struct BarSettingsView: View {
                 isOn: Binding(
                     get: { icon != nil },
                     set: { enabled in
-                        model.updateBar { current in
-                            NativeBarConfiguration(
-                                enabled: current.enabled, position: current.position, height: current.height,
-                                left: current.left, center: current.center, right: current.right,
-                                colors: current.colors,
-                                workspaceAppIcon: enabled ? NativeBarWorkspaceAppIcon(opacity: 0.35, scale: 1.0) : nil,
-                                weather: current.weather,
-                                plugins: current.plugins
-                            )
-                        }
+                        let next = enabled ? NativeBarWorkspaceAppIcon(opacity: 0.35, scale: 1.0) : nil
+                        model.updateBar { $0.updating(workspaceAppIcon: .some(next)) }
                     }
                 )
             )
@@ -470,16 +419,8 @@ struct BarSettingsView: View {
     }
 
     private func updateWorkspaceIcon(opacity: Double, scale: Double) {
-        model.updateBar { current in
-            NativeBarConfiguration(
-                enabled: current.enabled, position: current.position, height: current.height,
-                left: current.left, center: current.center, right: current.right,
-                colors: current.colors,
-                workspaceAppIcon: NativeBarWorkspaceAppIcon(opacity: opacity, scale: scale),
-                weather: current.weather,
-                plugins: current.plugins
-            )
-        }
+        let next = NativeBarWorkspaceAppIcon(opacity: opacity, scale: scale)
+        model.updateBar { $0.updating(workspaceAppIcon: .some(next)) }
     }
 
     private var systemChromeCard: some View {
@@ -546,28 +487,36 @@ struct BarSettingsView: View {
     }
 
     private func updateWeather(lat: Double, lon: Double, refresh: Int) {
-        model.updateBar { current in
-            NativeBarConfiguration(
-                enabled: current.enabled, position: current.position, height: current.height,
-                left: current.left, center: current.center, right: current.right,
-                colors: current.colors,
-                workspaceAppIcon: current.workspaceAppIcon,
-                weather: NativeBarWeather(latitude: min(max(lat, -90), 90),
-                                          longitude: min(max(lon, -180), 180),
-                                          refreshMinutes: min(max(refresh, 5), 180)),
-                plugins: current.plugins
-            )
-        }
+        let next = NativeBarWeather(latitude: min(max(lat, -90), 90),
+                                    longitude: min(max(lon, -180), 180),
+                                    refreshMinutes: min(max(refresh, 5), 180))
+        model.updateBar { $0.updating(weather: .some(next)) }
     }
 }
 
-private struct BarPillDropDelegate: DropDelegate {
-    let zone: BarZone
-    let targetItem: NativeBarItem
+private enum BarDropHighlight: Equatable {
+    case zone(BarZone)
+    case dock
+}
+
+private struct BarItemDropDelegate: DropDelegate {
+    enum Target {
+        case pill(zone: BarZone, item: NativeBarItem)
+        case zone(BarZone)
+        case dock
+
+        var highlight: BarDropHighlight {
+            switch self {
+            case .pill(let zone, _), .zone(let zone): return .zone(zone)
+            case .dock: return .dock
+            }
+        }
+    }
+
+    let target: Target
     let model: SettingsModel
     @Binding var draggedItem: NativeBarItem?
-    @Binding var targetedZone: BarZone?
-    @Binding var targetedDock: Bool
+    @Binding var dropHighlight: BarDropHighlight?
     @Binding var lastReorderAt: Date
 
     private static let swapCooldown: TimeInterval = 0.06
@@ -577,43 +526,96 @@ private struct BarPillDropDelegate: DropDelegate {
     }
 
     func dropEntered(info: DropInfo) {
-        targetedZone = zone
-        targetedDock = false
-        applyHoverReorderIfReady()
+        switch target {
+        case .pill:
+            dropHighlight = target.highlight
+            applyHoverReorderIfReady()
+        case .zone(let zone):
+            dropHighlight = .zone(zone)
+            if let dragged = draggedItem, !model.barItems(in: zone).contains(dragged) {
+                lastReorderAt = Date()
+                withAnimation(VinduMotion.snappy) {
+                    model.reorderBarItem(dragged, to: zone, over: nil, persist: false)
+                }
+            }
+        case .dock:
+            withAnimation(VinduMotion.smooth) {
+                dropHighlight = .dock
+            }
+        }
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
-        targetedZone = zone
-        targetedDock = false
-        applyHoverReorderIfReady()
+        switch target {
+        case .pill:
+            dropHighlight = target.highlight
+            applyHoverReorderIfReady()
+        case .zone(let zone):
+            dropHighlight = .zone(zone)
+        case .dock:
+            break
+        }
         return DropProposal(operation: .move)
+    }
+
+    func dropExited(info: DropInfo) {
+        switch target {
+        case .pill:
+            break
+        case .zone(let zone):
+            if dropHighlight == .zone(zone) {
+                dropHighlight = nil
+            }
+        case .dock:
+            withAnimation(VinduMotion.smooth) {
+                if dropHighlight == .dock {
+                    dropHighlight = nil
+                }
+            }
+        }
     }
 
     func performDrop(info: DropInfo) -> Bool {
         if let dragged = draggedItem {
-            if dragged != targetItem {
+            applyFinalDrop(dragged, fromActiveDrag: true)
+            draggedItem = nil
+            dropHighlight = nil
+            return true
+        }
+        return loadDroppedBarItem(from: info) { item in
+            applyFinalDrop(item, fromActiveDrag: false)
+            dropHighlight = nil
+        }
+    }
+
+    private func applyFinalDrop(_ item: NativeBarItem, fromActiveDrag: Bool) {
+        switch target {
+        case .pill(let zone, let targetItem):
+            if !fromActiveDrag || item != targetItem {
                 withAnimation(VinduMotion.snappy) {
-                    model.reorderBarItem(dragged, to: zone, over: targetItem, persist: true)
+                    model.reorderBarItem(item, to: zone, over: targetItem, persist: true)
                 }
             } else {
                 model.commitPendingBarReorder()
             }
-            draggedItem = nil
-            targetedZone = nil
-            targetedDock = false
-            return true
-        }
-        return loadDroppedBarItem(from: info) { item in
-            withAnimation(VinduMotion.snappy) {
-                model.reorderBarItem(item, to: zone, over: targetItem, persist: true)
+        case .zone(let zone):
+            if !fromActiveDrag || !model.barItems(in: zone).contains(item) {
+                withAnimation(VinduMotion.snappy) {
+                    model.reorderBarItem(item, to: zone, over: nil, persist: true)
+                }
+            } else {
+                model.commitPendingBarReorder()
             }
-            targetedZone = nil
-            targetedDock = false
+        case .dock:
+            withAnimation(VinduMotion.snappy) {
+                model.removeBarItem(item)
+            }
         }
     }
 
     private func applyHoverReorderIfReady() {
-        guard let dragged = draggedItem,
+        guard case .pill(let zone, let targetItem) = target,
+              let dragged = draggedItem,
               dragged != targetItem,
               Date().timeIntervalSince(lastReorderAt) >= Self.swapCooldown else {
             return
@@ -621,112 +623,6 @@ private struct BarPillDropDelegate: DropDelegate {
         lastReorderAt = Date()
         withAnimation(VinduMotion.snappy) {
             model.reorderBarItem(dragged, to: zone, over: targetItem, persist: false)
-        }
-    }
-}
-
-private struct BarZoneDropDelegate: DropDelegate {
-    let zone: BarZone
-    let model: SettingsModel
-    @Binding var draggedItem: NativeBarItem?
-    @Binding var targetedZone: BarZone?
-    @Binding var targetedDock: Bool
-    @Binding var lastReorderAt: Date
-
-    func validateDrop(info: DropInfo) -> Bool {
-        draggedItem != nil || info.hasItemsConforming(to: [.plainText])
-    }
-
-    func dropEntered(info: DropInfo) {
-        targetedZone = zone
-        targetedDock = false
-        if let dragged = draggedItem, !model.barItems(in: zone).contains(dragged) {
-            lastReorderAt = Date()
-            withAnimation(VinduMotion.snappy) {
-                model.reorderBarItem(dragged, to: zone, over: nil, persist: false)
-            }
-        }
-    }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        targetedZone = zone
-        targetedDock = false
-        return DropProposal(operation: .move)
-    }
-
-    func dropExited(info: DropInfo) {
-        if targetedZone == zone {
-            targetedZone = nil
-        }
-    }
-
-    func performDrop(info: DropInfo) -> Bool {
-        if let dragged = draggedItem {
-            if !model.barItems(in: zone).contains(dragged) {
-                withAnimation(VinduMotion.snappy) {
-                    model.reorderBarItem(dragged, to: zone, over: nil, persist: true)
-                }
-            } else {
-                model.commitPendingBarReorder()
-            }
-            draggedItem = nil
-            targetedZone = nil
-            targetedDock = false
-            return true
-        }
-        return loadDroppedBarItem(from: info) { item in
-            withAnimation(VinduMotion.snappy) {
-                model.reorderBarItem(item, to: zone, over: nil, persist: true)
-            }
-            targetedZone = nil
-            targetedDock = false
-        }
-    }
-}
-
-private struct BarDockDropDelegate: DropDelegate {
-    let model: SettingsModel
-    @Binding var draggedItem: NativeBarItem?
-    @Binding var targetedZone: BarZone?
-    @Binding var targetedDock: Bool
-
-    func validateDrop(info: DropInfo) -> Bool {
-        draggedItem != nil || info.hasItemsConforming(to: [.plainText])
-    }
-
-    func dropEntered(info: DropInfo) {
-        withAnimation(VinduMotion.smooth) {
-            targetedDock = true
-            targetedZone = nil
-        }
-    }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        DropProposal(operation: .move)
-    }
-
-    func dropExited(info: DropInfo) {
-        withAnimation(VinduMotion.smooth) {
-            targetedDock = false
-        }
-    }
-
-    func performDrop(info: DropInfo) -> Bool {
-        if let dragged = draggedItem {
-            withAnimation(VinduMotion.snappy) {
-                model.removeBarItem(dragged)
-            }
-            draggedItem = nil
-            targetedDock = false
-            targetedZone = nil
-            return true
-        }
-        return loadDroppedBarItem(from: info) { item in
-            withAnimation(VinduMotion.snappy) {
-                model.removeBarItem(item)
-            }
-            targetedDock = false
-            targetedZone = nil
         }
     }
 }

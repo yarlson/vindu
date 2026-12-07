@@ -60,12 +60,7 @@ public enum SocketSecurity {
         guard lstat(path, &st) == 0 else {
             throw SecureSocketError.unsafeSocketPath("cannot stat \(path): \(errno)")
         }
-        guard st.st_uid == getuid() else {
-            throw SecureSocketError.unsafeSocketPath("\(path) is not owned by this user")
-        }
-        guard fileType(st.st_mode) == S_IFSOCK else {
-            throw SecureSocketError.unsafeSocketPath("\(path) is not a socket")
-        }
+        try validateOwnedSocket(st, at: path)
     }
 
     public static func ensurePrivateRuntimeDirectory(_ path: String) throws {
@@ -100,12 +95,7 @@ public enum SocketSecurity {
             if errno == ENOENT { return }
             throw SecureSocketError.unsafeSocketPath("cannot stat \(path): \(errno)")
         }
-        guard st.st_uid == getuid() else {
-            throw SecureSocketError.unsafeSocketPath("\(path) is not owned by this user")
-        }
-        guard fileType(st.st_mode) == S_IFSOCK else {
-            throw SecureSocketError.unsafeSocketPath("\(path) is not a socket")
-        }
+        try validateOwnedSocket(st, at: path)
 
         let probe = socket(AF_UNIX, SOCK_STREAM, 0)
         guard probe >= 0 else {
@@ -117,6 +107,15 @@ public enum SocketSecurity {
         }
         if unlink(path) != 0 && errno != ENOENT {
             throw SecureSocketError.unsafeSocketPath("cannot unlink stale socket \(path): \(errno)")
+        }
+    }
+
+    private static func validateOwnedSocket(_ st: stat, at path: String) throws {
+        guard st.st_uid == getuid() else {
+            throw SecureSocketError.unsafeSocketPath("\(path) is not owned by this user")
+        }
+        guard fileType(st.st_mode) == S_IFSOCK else {
+            throw SecureSocketError.unsafeSocketPath("\(path) is not a socket")
         }
     }
 
@@ -144,24 +143,30 @@ public func setSocketNoSigPipe(_ fd: Int32) throws {
 }
 
 final class BoundSocket {
+    private enum DescriptorState {
+        case open(Int32)
+        case closed
+    }
+
     let fd: Int32
 
     private let path: String
     private let device: dev_t
     private let inode: ino_t
-    private var closed = false
+    private var descriptorState: DescriptorState
 
     init(fd: Int32, path: String, stat: stat) {
         self.fd = fd
         self.path = path
         device = stat.st_dev
         inode = stat.st_ino
+        descriptorState = .open(fd)
     }
 
     func closeDescriptor() {
-        guard !closed else { return }
-        closed = true
-        Darwin.close(fd)
+        guard case .open(let openFD) = descriptorState else { return }
+        descriptorState = .closed
+        Darwin.close(openFD)
     }
 
     func unlinkIfOwned() {

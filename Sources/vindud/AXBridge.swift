@@ -145,21 +145,14 @@ final class AXBridge {
         Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             self?.reconcile()
         }
-        let center = NSWorkspace.shared.notificationCenter
-        center.addObserver(forName: NSWorkspace.didLaunchApplicationNotification,
-                           object: nil, queue: .main) { [weak self] note in
-            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+        observeWorkspace(NSWorkspace.didLaunchApplicationNotification) { [weak self] app in
             self?.attachWhenReady(app)
         }
-        center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification,
-                           object: nil, queue: .main) { [weak self] note in
-            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+        observeWorkspace(NSWorkspace.didTerminateApplicationNotification) { [weak self] app in
             self?.detach(pid: app.processIdentifier)
         }
-        center.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
-                           object: nil, queue: .main) { [weak self] note in
-            guard let self,
-                  let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+        observeWorkspace(NSWorkspace.didActivateApplicationNotification) { [weak self] app in
+            guard let self else { return }
             guard let handle = self.apps[app.processIdentifier] else {
                 self.delegate?.systemFocusedSurfaceChanged(nil)
                 return
@@ -169,6 +162,16 @@ final class AXBridge {
 
         for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
             attach(app)
+        }
+    }
+
+    private func observeWorkspace(_ name: Notification.Name,
+                                  handler: @escaping (NSRunningApplication) -> Void) {
+        NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else {
+                return
+            }
+            handler(app)
         }
     }
 
@@ -632,37 +635,31 @@ extension AXBridge: WindowGeometryBackend {
                    to id: WindowID) -> Result<Void, WindowGeometryAccessError> {
         guard size.width.isFinite, size.height.isFinite,
               size.width > 0, size.height > 0 else { return .failure(.invalidGeometry) }
-        guard let (element, _) = element(for: id) else { return .failure(.elementUnavailable) }
         var value = size
-        guard let axValue = AXValueCreate(.cgSize, &value) else {
-            return .failure(.invalidGeometry)
-        }
-        let error = AXUIElementSetAttributeValue(
-            element,
-            kAXSizeAttribute as CFString,
-            axValue
-        )
-        if let error = windowGeometryAccessError(from: error) {
-            return .failure(error)
-        }
-        return .success(())
+        return writeGeometryAttribute(kAXSizeAttribute,
+                                      axValue: AXValueCreate(.cgSize, &value),
+                                      to: id)
     }
 
     func writePosition(_ position: CGPoint,
                        to id: WindowID) -> Result<Void, WindowGeometryAccessError> {
         guard isValidWindowPoint(position) else { return .failure(.invalidGeometry) }
-        guard let (element, _) = element(for: id) else { return .failure(.elementUnavailable) }
         var value = position
-        guard let axValue = AXValueCreate(.cgPoint, &value) else {
-            return .failure(.invalidGeometry)
-        }
-        let error = AXUIElementSetAttributeValue(
-            element,
-            kAXPositionAttribute as CFString,
-            axValue
-        )
-        if let error = windowGeometryAccessError(from: error) {
-            return .failure(error)
+        return writeGeometryAttribute(kAXPositionAttribute,
+                                      axValue: AXValueCreate(.cgPoint, &value),
+                                      to: id)
+    }
+
+    private func writeGeometryAttribute(
+        _ attribute: String,
+        axValue: AXValue?,
+        to id: WindowID
+    ) -> Result<Void, WindowGeometryAccessError> {
+        guard let (element, _) = element(for: id) else { return .failure(.elementUnavailable) }
+        guard let axValue else { return .failure(.invalidGeometry) }
+        let error = AXUIElementSetAttributeValue(element, attribute as CFString, axValue)
+        if let accessError = windowGeometryAccessError(from: error) {
+            return .failure(accessError)
         }
         return .success(())
     }

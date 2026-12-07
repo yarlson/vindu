@@ -10,20 +10,6 @@ struct DesktopBarPluginRunRequest {
     let reason: String
     let eventName: String
     let eventPayload: String
-
-    init(id: String,
-         command: CommandSpec,
-         timeoutMs: Int,
-         reason: String,
-         eventName: String,
-         eventPayload: String) {
-        self.id = id
-        self.command = command
-        self.timeoutMs = timeoutMs
-        self.reason = reason
-        self.eventName = eventName
-        self.eventPayload = eventPayload
-    }
 }
 
 struct DesktopBarPluginRunResult {
@@ -57,20 +43,43 @@ enum DesktopBarPluginProcessError: Error, LocalizedError {
 final class DesktopBarPluginProcess: DesktopBarPluginRunning {
     private static let graceMs = 150
 
+    private enum TerminationState {
+        case none
+        case terminating(timedOut: Bool, killTimer: DispatchSourceTimer?)
+
+        var didTimeOut: Bool {
+            if case .terminating(let timedOut, _) = self { return timedOut }
+            return false
+        }
+
+        var killTimer: DispatchSourceTimer? {
+            if case .terminating(_, let timer) = self { return timer }
+            return nil
+        }
+    }
+
+    private struct ActiveRun {
+        let pid: pid_t
+        let stdoutCapture: PipeCapture
+        let stderrCapture: PipeCapture
+        var processSource: DispatchSourceProcess?
+        var timeoutTimer: DispatchSourceTimer?
+        var termination: TerminationState = .none
+        let completion: (DesktopBarPluginRunResult) -> Void
+        let lifecycleOwner: DesktopBarPluginProcess
+    }
+
+    private enum State {
+        case idle
+        case running(ActiveRun)
+        case finishing(lifecycleOwner: DesktopBarPluginProcess)
+        case finished
+    }
+
     private let request: DesktopBarPluginRunRequest
     private let completionQueue: DispatchQueue
     private let lock = NSLock()
-    private var pid: pid_t = -1
-    private var stdoutCapture: PipeCapture?
-    private var stderrCapture: PipeCapture?
-    private var processSource: DispatchSourceProcess?
-    private var timeoutTimer: DispatchSourceTimer?
-    private var killTimer: DispatchSourceTimer?
-    private var timedOut = false
-    private var completed = false
-    private var completionPending = false
-    private var completion: ((DesktopBarPluginRunResult) -> Void)?
-    private var lifecycleOwner: DesktopBarPluginProcess?
+    private var state: State = .idle
     private let shutdownGroup = DispatchGroup()
 
     init(request: DesktopBarPluginRunRequest,
@@ -103,13 +112,14 @@ final class DesktopBarPluginProcess: DesktopBarPluginRunning {
             stderrCapture.start()
 
             lock.lock()
-            pid = childPid
-            self.stdoutCapture = stdoutCapture
-            self.stderrCapture = stderrCapture
-            self.completion = completion
-            completionPending = true
             shutdownGroup.enter()
-            lifecycleOwner = self
+            state = .running(ActiveRun(
+                pid: childPid,
+                stdoutCapture: stdoutCapture,
+                stderrCapture: stderrCapture,
+                completion: completion,
+                lifecycleOwner: self
+            ))
             lock.unlock()
 
             startProcessSource(pid: childPid)
@@ -127,13 +137,22 @@ final class DesktopBarPluginProcess: DesktopBarPluginRunning {
 
     func terminateForShutdown() {
         lock.lock()
-        let childPid = pid
-        let shouldWait = completionPending
+        let action: (pid: pid_t?, wait: Bool)
+        switch state {
+        case .idle, .finished:
+            action = (nil, false)
+        case .running(let run):
+            action = (run.pid, true)
+        case .finishing:
+            action = (nil, true)
+        }
         lock.unlock()
-        guard shouldWait else { return }
 
-        terminateGroup(pid: childPid, signal: SIGKILL)
-        finishOnce()
+        guard action.wait else { return }
+        if let childPid = action.pid {
+            terminateGroup(pid: childPid, signal: SIGKILL)
+            finishOnce()
+        }
         shutdownGroup.wait()
     }
 
@@ -233,9 +252,20 @@ final class DesktopBarPluginProcess: DesktopBarPluginRunning {
             self?.finishOnce()
         }
         lock.lock()
-        processSource = source
+        let shouldStart: Bool
+        if case .running(var run) = state {
+            run.processSource = source
+            state = .running(run)
+            shouldStart = true
+        } else {
+            shouldStart = false
+        }
         lock.unlock()
-        source.resume()
+        if shouldStart {
+            source.resume()
+        } else {
+            source.cancel()
+        }
     }
 
     private func startTimeout() {
@@ -245,8 +275,14 @@ final class DesktopBarPluginProcess: DesktopBarPluginRunning {
             self?.requestTermination(markTimedOut: true)
         }
         lock.lock()
-        timeoutTimer = timer
-        let shouldStart = !completed
+        let shouldStart: Bool
+        if case .running(var run) = state {
+            run.timeoutTimer = timer
+            state = .running(run)
+            shouldStart = true
+        } else {
+            shouldStart = false
+        }
         lock.unlock()
         if shouldStart {
             timer.resume()
@@ -257,15 +293,15 @@ final class DesktopBarPluginProcess: DesktopBarPluginRunning {
 
     private func requestTermination(markTimedOut: Bool) {
         lock.lock()
-        guard !completed else {
+        guard case .running(var run) = state else {
             lock.unlock()
             return
         }
-        if markTimedOut {
-            timedOut = true
-        }
-        let childPid = pid
-        let needsKillTimer = killTimer == nil
+        let needsKillTimer = run.termination.killTimer == nil
+        let timedOut = run.termination.didTimeOut || markTimedOut
+        run.termination = .terminating(timedOut: timedOut, killTimer: run.termination.killTimer)
+        state = .running(run)
+        let childPid = run.pid
         lock.unlock()
 
         terminateGroup(pid: childPid, signal: SIGTERM)
@@ -282,66 +318,48 @@ final class DesktopBarPluginProcess: DesktopBarPluginRunning {
         }
 
         lock.lock()
-        if completed || killTimer != nil {
+        guard case .running(var run) = state, run.termination.killTimer == nil else {
             lock.unlock()
             timer.cancel()
             return
         }
-        killTimer = timer
+        run.termination = .terminating(timedOut: run.termination.didTimeOut, killTimer: timer)
+        state = .running(run)
         lock.unlock()
         timer.resume()
     }
 
     private func finishOnce() {
         lock.lock()
-        guard !completed else {
+        guard case .running(let run) = state else {
             lock.unlock()
             return
         }
-        completed = true
-        let childPid = pid
-        let timeoutTimer = timeoutTimer
-        let killTimer = killTimer
-        let processSource = processSource
-        let stdoutCapture = stdoutCapture
-        let stderrCapture = stderrCapture
-        let didTimeOut = timedOut
-        let completion = completion
-        self.timeoutTimer = nil
-        self.killTimer = nil
-        self.processSource = nil
-        self.stdoutCapture = nil
-        self.stderrCapture = nil
-        self.completion = nil
+        state = .finishing(lifecycleOwner: run.lifecycleOwner)
         lock.unlock()
 
-        timeoutTimer?.cancel()
-        killTimer?.cancel()
-        processSource?.cancel()
-        terminateGroup(pid: childPid, signal: SIGTERM)
-        terminateGroup(pid: childPid, signal: SIGKILL)
-        let exitCode = reap(pid: childPid)
-        let out = stdoutCapture?.finish() ?? Data()
-        let err = stderrCapture?.finishString() ?? ""
+        run.timeoutTimer?.cancel()
+        run.termination.killTimer?.cancel()
+        run.processSource?.cancel()
+        terminateGroup(pid: run.pid, signal: SIGTERM)
+        terminateGroup(pid: run.pid, signal: SIGKILL)
+        let exitCode = reap(pid: run.pid)
+        let out = run.stdoutCapture.finish()
+        let err = run.stderrCapture.finishString()
+        let didTimeOut = run.termination.didTimeOut
 
-        if let completion {
-            completionQueue.async {
-                completion(DesktopBarPluginRunResult(id: self.request.id,
+        completionQueue.async {
+            run.completion(DesktopBarPluginRunResult(id: self.request.id,
                                                      stdout: out,
                                                      stderr: err,
                                                      exitCode: exitCode,
                                                      timedOut: didTimeOut))
-            }
         }
 
         lock.lock()
-        lifecycleOwner = nil
-        let shouldLeave = completionPending
-        completionPending = false
+        state = .finished
         lock.unlock()
-        if shouldLeave {
-            shutdownGroup.leave()
-        }
+        shutdownGroup.leave()
     }
 
     private func terminateGroup(pid: pid_t, signal: Int32) {
@@ -364,11 +382,15 @@ final class DesktopBarPluginProcess: DesktopBarPluginRunning {
 }
 
 private final class PipeCapture {
+    private enum State {
+        case open(Data)
+        case closed(Data)
+    }
+
     private let fd: Int32
     private let queue: DispatchQueue
     private let source: DispatchSourceRead
-    private var data = Data()
-    private var closed = false
+    private var state: State = .open(Data())
 
     init(fd: Int32, queue: DispatchQueue) {
         self.fd = fd
@@ -387,11 +409,14 @@ private final class PipeCapture {
         source.cancel()
         return queue.sync {
             drain()
-            if !closed {
+            switch state {
+            case .open(let data):
                 close(fd)
-                closed = true
+                state = .closed(data)
+                return data
+            case .closed(let data):
+                return data
             }
-            return data
         }
     }
 
@@ -400,7 +425,7 @@ private final class PipeCapture {
     }
 
     private func drain() {
-        guard !closed else { return }
+        guard case .open(var data) = state else { return }
         var buffer = [UInt8](repeating: 0, count: 4096)
         while true {
             let n = Darwin.read(fd, &buffer, buffer.count)
@@ -411,9 +436,12 @@ private final class PipeCapture {
                 }
                 continue
             }
-            if n == 0 { return }
+            if n == 0 || errno == EAGAIN || errno == EWOULDBLOCK {
+                state = .open(data)
+                return
+            }
             if errno == EINTR { continue }
-            if errno == EAGAIN || errno == EWOULDBLOCK { return }
+            state = .open(data)
             return
         }
     }

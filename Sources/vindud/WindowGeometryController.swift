@@ -75,15 +75,48 @@ final class WindowGeometryController {
     private enum Target: Equatable {
         case frame(CGRect)
         case stash(CGPoint)
+
+        var origin: CGPoint {
+            switch self {
+            case .frame(let rect): return rect.origin
+            case .stash(let point): return point
+            }
+        }
+    }
+
+    private enum VerificationStage {
+        case first
+        case retry
+        case final
+    }
+
+    private enum VerificationPhase {
+        case scheduled(first: DispatchWorkItem, retry: DispatchWorkItem)
+        case awaitingRetry(retry: DispatchWorkItem)
+        case awaitingFinal(final: DispatchWorkItem)
+        case finished
+
+        mutating func cancel() {
+            switch self {
+            case .scheduled(let first, let retry):
+                first.cancel()
+                retry.cancel()
+            case .awaitingRetry(let retry):
+                retry.cancel()
+            case .awaitingFinal(let final):
+                final.cancel()
+            case .finished:
+                break
+            }
+            self = .finished
+        }
     }
 
     private final class ActiveIntent {
         let elementGeneration: UInt64
         let intentGeneration: UInt64
         let target: Target
-        var firstVerification: DispatchWorkItem?
-        var retryVerification: DispatchWorkItem?
-        var finalVerification: DispatchWorkItem?
+        var verification: VerificationPhase = .finished
         var lastError: WindowGeometryAccessError?
 
         init(elementGeneration: UInt64, intentGeneration: UInt64, target: Target) {
@@ -93,12 +126,17 @@ final class WindowGeometryController {
         }
 
         func cancel() {
-            firstVerification?.cancel()
-            retryVerification?.cancel()
-            finalVerification?.cancel()
-            firstVerification = nil
-            retryVerification = nil
-            finalVerification = nil
+            verification.cancel()
+        }
+    }
+
+    private enum Activity {
+        case idle(failedObservedFrame: CGRect?)
+        case inFlight(ActiveIntent)
+
+        var activeIntent: ActiveIntent? {
+            guard case .inFlight(let active) = self else { return nil }
+            return active
         }
     }
 
@@ -106,8 +144,7 @@ final class WindowGeometryController {
         var elementGeneration: UInt64
         var nextIntentGeneration: UInt64 = 0
         var observedFrame: CGRect
-        var failedObservedFrame: CGRect?
-        var active: ActiveIntent?
+        var activity: Activity = .idle(failedObservedFrame: nil)
     }
 
     private static let firstVerificationDelay: TimeInterval = 0.15
@@ -146,25 +183,23 @@ final class WindowGeometryController {
 
     func replaceElement(_ id: WindowID, observedFrame: CGRect) {
         guard isValidWindowFrame(observedFrame), var record = records[id] else { return }
-        supersede(record.active, for: id)
+        supersede(record.activity.activeIntent, for: id)
         record.elementGeneration &+= 1
         record.observedFrame = observedFrame
-        record.failedObservedFrame = nil
-        record.active = nil
+        record.activity = .idle(failedObservedFrame: nil)
         records[id] = record
         onObservedFrame(id, observedFrame)
     }
 
     func unregister(_ id: WindowID) {
         guard let record = records.removeValue(forKey: id) else { return }
-        supersede(record.active, for: id)
+        supersede(record.activity.activeIntent, for: id)
     }
 
     func cancel(_ id: WindowID) {
         guard var record = records[id] else { return }
-        supersede(record.active, for: id)
-        record.active = nil
-        record.failedObservedFrame = nil
+        supersede(record.activity.activeIntent, for: id)
+        record.activity = .idle(failedObservedFrame: nil)
         records[id] = record
     }
 
@@ -197,15 +232,17 @@ final class WindowGeometryController {
         record.observedFrame = frame
         records[id] = record
         onObservedFrame(id, frame)
-        if record.active != nil {
+        switch record.activity {
+        case .inFlight:
             return .inFlight
+        case .idle(let failed):
+            if let failed, framesMatch(failed, frame) {
+                return .suppressed
+            }
+            record.activity = .idle(failedObservedFrame: nil)
+            records[id] = record
+            return .external
         }
-        if let failed = record.failedObservedFrame, framesMatch(failed, frame) {
-            return .suppressed
-        }
-        record.failedObservedFrame = nil
-        records[id] = record
-        return .external
     }
 
     func observedFrame(for id: WindowID) -> CGRect? {
@@ -217,28 +254,26 @@ final class WindowGeometryController {
             onOutcome(id, .failed(nil, .elementUnavailable))
             return
         }
-        if record.active?.target == target { return }
+        if record.activity.activeIntent?.target == target { return }
 
-        supersede(record.active, for: id)
+        supersede(record.activity.activeIntent, for: id)
         record.nextIntentGeneration &+= 1
-        record.failedObservedFrame = nil
         let active = ActiveIntent(
             elementGeneration: record.elementGeneration,
             intentGeneration: record.nextIntentGeneration,
             target: target
         )
-        record.active = active
+        record.activity = .inFlight(active)
         records[id] = record
 
         apply(active, to: id)
         let first = DispatchWorkItem { [weak self] in
-            self?.verifyFirst(id, active: active)
+            self?.verify(id, stage: .first, active: active)
         }
         let retry = DispatchWorkItem { [weak self] in
-            self?.verifyRetry(id, active: active)
+            self?.verify(id, stage: .retry, active: active)
         }
-        active.firstVerification = first
-        active.retryVerification = retry
+        active.verification = .scheduled(first: first, retry: retry)
         schedule(Self.firstVerificationDelay, first)
         schedule(Self.retryVerificationDelay, retry)
     }
@@ -261,8 +296,11 @@ final class WindowGeometryController {
         }
     }
 
-    private func verifyFirst(_ id: WindowID, active: ActiveIntent) {
+    private func verify(_ id: WindowID, stage: VerificationStage, active: ActiveIntent) {
         guard let record = currentRecord(for: id, active: active) else { return }
+        if stage == .first, case .scheduled(_, let retry) = active.verification {
+            active.verification = .awaitingRetry(retry: retry)
+        }
 
         switch backend.readFrame(id) {
         case .success(let frame):
@@ -274,46 +312,37 @@ final class WindowGeometryController {
             updateObserved(frame, for: id)
             if targetMatches(active.target, frame) {
                 finish(id, active: active, outcome: .converged(frame))
-            } else if active.lastError?.retryable != false {
-                applyPosition(active, to: id)
-            } else {
-                finishFailure(id, active: active, actual: frame)
+                return
             }
+            handleMismatch(id, stage: stage, active: active, actual: frame,
+                           retryable: active.lastError?.retryable ?? true)
         case .failure(let error):
             active.lastError = error
-            if error.retryable {
-                applyPosition(active, to: id)
-            } else {
-                finishFailure(id, active: active, actual: record.observedFrame)
-            }
+            handleMismatch(id, stage: stage, active: active, actual: record.observedFrame,
+                           retryable: error.retryable)
         }
     }
 
-    private func verifyRetry(_ id: WindowID, active: ActiveIntent) {
-        guard let record = currentRecord(for: id, active: active) else { return }
-
-        switch backend.readFrame(id) {
-        case .success(let frame):
-            guard isValidWindowFrame(frame) else {
-                active.lastError = .invalidGeometry
-                finishFailure(id, active: active, actual: nil)
-                return
-            }
-            updateObserved(frame, for: id)
-            if targetMatches(active.target, frame) {
-                finish(id, active: active, outcome: .converged(frame))
-            } else if active.lastError?.retryable == false {
-                finishFailure(id, active: active, actual: frame)
+    private func handleMismatch(_ id: WindowID,
+                                stage: VerificationStage,
+                                active: ActiveIntent,
+                                actual: CGRect,
+                                retryable: Bool) {
+        switch stage {
+        case .first:
+            if retryable {
+                applyPosition(active, to: id)
             } else {
-                retryOrFinish(id, active: active, actual: frame)
+                finishFailure(id, active: active, actual: actual)
             }
-        case .failure(let error):
-            active.lastError = error
-            if error.retryable {
-                retryOrFinish(id, active: active, actual: record.observedFrame)
+        case .retry:
+            if retryable {
+                retryOrFinish(id, active: active, actual: actual)
             } else {
-                finishFailure(id, active: active, actual: record.observedFrame)
+                finishFailure(id, active: active, actual: actual)
             }
+        case .final:
+            finishFailure(id, active: active, actual: actual)
         }
     }
 
@@ -324,36 +353,15 @@ final class WindowGeometryController {
         }
         apply(active, to: id)
         let final = DispatchWorkItem { [weak self] in
-            self?.verifyFinal(id, active: active)
+            self?.verify(id, stage: .final, active: active)
         }
-        active.finalVerification = final
+        active.verification = .awaitingFinal(final: final)
         schedule(Self.finalVerificationDelay, final)
     }
 
-    private func verifyFinal(_ id: WindowID, active: ActiveIntent) {
-        guard let record = currentRecord(for: id, active: active) else { return }
-
-        switch backend.readFrame(id) {
-        case .success(let frame):
-            guard isValidWindowFrame(frame) else {
-                active.lastError = .invalidGeometry
-                finishFailure(id, active: active, actual: nil)
-                return
-            }
-            updateObserved(frame, for: id)
-            if targetMatches(active.target, frame) {
-                finish(id, active: active, outcome: .converged(frame))
-            } else {
-                finishFailure(id, active: active, actual: frame)
-            }
-        case .failure(let error):
-            active.lastError = error
-            finishFailure(id, active: active, actual: record.observedFrame)
-        }
-    }
-
     private func currentRecord(for id: WindowID, active: ActiveIntent) -> Record? {
-        guard let record = records[id], record.active === active,
+        guard let record = records[id],
+              record.activity.activeIntent === active,
               record.elementGeneration == active.elementGeneration,
               record.nextIntentGeneration == active.intentGeneration else { return nil }
         return record
@@ -361,12 +369,7 @@ final class WindowGeometryController {
 
     private func applyPosition(_ active: ActiveIntent, to id: WindowID) {
         active.lastError = nil
-        let position: CGPoint
-        switch active.target {
-        case .frame(let frame): position = frame.origin
-        case .stash(let targetPosition): position = targetPosition
-        }
-        if case .failure(let error) = backend.writePosition(position, to: id) {
+        if case .failure(let error) = backend.writePosition(active.target.origin, to: id) {
             active.lastError = error
         }
     }
@@ -385,11 +388,12 @@ final class WindowGeometryController {
     private func finish(_ id: WindowID,
                         active: ActiveIntent,
                         outcome: WindowGeometryOutcome) {
-        guard var record = records[id], record.active === active else { return }
+        guard var record = records[id], record.activity.activeIntent === active else { return }
         active.cancel()
-        record.active = nil
         if case .failed(let actual, _) = outcome {
-            record.failedObservedFrame = actual
+            record.activity = .idle(failedObservedFrame: actual)
+        } else {
+            record.activity = .idle(failedObservedFrame: nil)
         }
         records[id] = record
         onOutcome(id, outcome)

@@ -7,31 +7,40 @@ public final class DesktopBarPluginService {
 
     public var onChange: (() -> Void)?
 
-    private final class State {
-        var config: NativeBarPlugin
-        var current: BarPluginValue?
-        var timer: Timer?
-        var run: DesktopBarPluginRunning?
-        var pending: Refresh?
-
-        init(config: NativeBarPlugin) {
-            self.config = config
-        }
-    }
-
     private struct Refresh {
         let reason: String
         let eventName: String
         let eventPayload: String
     }
 
+    private enum Execution {
+        case idle
+        case running(DesktopBarPluginRunning, pending: Refresh?)
+
+        var activeRun: DesktopBarPluginRunning? {
+            guard case .running(let run, _) = self else { return nil }
+            return run
+        }
+    }
+
+    private final class PluginEntry {
+        let config: NativeBarPlugin
+        var current: BarPluginValue?
+        var timer: Timer?
+        var execution: Execution = .idle
+
+        init(config: NativeBarPlugin) {
+            self.config = config
+        }
+    }
+
     private let log: Logger
     private let makeProcess: ProcessFactory
-    private var states: [String: State] = [:]
+    private var entries: [String: PluginEntry] = [:]
     private var terminatingRuns: [ObjectIdentifier: DesktopBarPluginRunning] = [:]
 
     public var current: [String: BarPluginValue] {
-        states.compactMapValues(\.current)
+        entries.compactMapValues(\.current)
     }
 
     public convenience init(log: @escaping Logger = { _ in }) {
@@ -54,7 +63,7 @@ public final class DesktopBarPluginService {
         let active = Set(configuration.pluginIDs)
         var restarted: Set<String> = []
         var changed = false
-        for id in Array(states.keys) where !active.contains(id) {
+        for id in Array(entries.keys) where !active.contains(id) {
             changed = stop(id: id) || changed
         }
 
@@ -64,14 +73,14 @@ public final class DesktopBarPluginService {
                 log("bar plugin \(id): missing command")
                 continue
             }
-            if let state = states[id], state.config == config {
+            if let entry = entries[id], entry.config == config {
                 continue
             }
             changed = stop(id: id) || changed
-            let state = State(config: config)
-            states[id] = state
+            let entry = PluginEntry(config: config)
+            entries[id] = entry
             restarted.insert(id)
-            scheduleTimer(id: id, state: state)
+            scheduleTimer(id: id, entry: entry)
             refresh(id: id, Refresh(reason: "startup", eventName: "", eventPayload: ""))
         }
 
@@ -82,8 +91,8 @@ public final class DesktopBarPluginService {
     }
 
     public func stop() {
-        let hadValues = states.values.contains { $0.current != nil }
-        for id in Array(states.keys) {
+        let hadValues = entries.values.contains { $0.current != nil }
+        for id in Array(entries.keys) {
             _ = stop(id: id)
         }
         if hadValues {
@@ -92,18 +101,21 @@ public final class DesktopBarPluginService {
     }
 
     public func shutdown() {
-        let hadValues = states.values.contains { $0.current != nil }
-        let activeStates = Array(states.values)
-        for state in activeStates {
-            state.timer?.invalidate()
-            state.pending = nil
+        let hadValues = entries.values.contains { $0.current != nil }
+        let activeEntries = Array(entries.values)
+        var runs: [DesktopBarPluginRunning] = []
+        for entry in activeEntries {
+            entry.timer?.invalidate()
+            if case .running(let run, _) = entry.execution {
+                runs.append(run)
+            }
+            entry.execution = .idle
         }
-        let activeRuns = activeStates.compactMap(\.run)
-        let runs = activeRuns + Array(terminatingRuns.values)
+        runs.append(contentsOf: terminatingRuns.values)
         for run in runs {
             run.terminateForShutdown()
         }
-        states.removeAll()
+        entries.removeAll()
         terminatingRuns.removeAll()
         if hadValues {
             onChange?()
@@ -111,49 +123,52 @@ public final class DesktopBarPluginService {
     }
 
     public func refresh(id: String) -> Bool {
-        guard states[id] != nil else { return false }
+        guard entries[id] != nil else { return false }
         refresh(id: id, Refresh(reason: "manual", eventName: "", eventPayload: ""))
         return true
     }
 
     public func handle(event: WMEvent, excluding excludedIDs: Set<String> = []) {
-        for (id, state) in states
-        where !excludedIDs.contains(id) && state.config.events.contains(event.name) {
+        for (id, entry) in entries
+        where !excludedIDs.contains(id) && entry.config.events.contains(event.name) {
             refresh(id: id, Refresh(reason: "event",
                                     eventName: event.name,
                                     eventPayload: event.payload))
         }
     }
 
-    private func scheduleTimer(id: String, state: State) {
-        guard state.config.refreshSeconds > 0 else { return }
-        state.timer = Timer.scheduledTimer(withTimeInterval: TimeInterval(state.config.refreshSeconds),
+    private func scheduleTimer(id: String, entry: PluginEntry) {
+        guard entry.config.refreshSeconds > 0 else { return }
+        entry.timer = Timer.scheduledTimer(withTimeInterval: TimeInterval(entry.config.refreshSeconds),
                                            repeats: true) { [weak self] _ in
             self?.refresh(id: id, Refresh(reason: "interval", eventName: "", eventPayload: ""))
         }
     }
 
     private func refresh(id: String, _ refresh: Refresh) {
-        guard let state = states[id] else { return }
-        guard state.run == nil else {
-            state.pending = refresh
+        guard let entry = entries[id] else { return }
+        switch entry.execution {
+        case .running(let activeRun, _):
+            entry.execution = .running(activeRun, pending: refresh)
             return
+        case .idle:
+            break
         }
 
         let request = DesktopBarPluginRunRequest(id: id,
-                                                 command: state.config.command,
-                                                 timeoutMs: state.config.timeoutMs,
+                                                 command: entry.config.command,
+                                                 timeoutMs: entry.config.timeoutMs,
                                                  reason: refresh.reason,
                                                  eventName: refresh.eventName,
                                                  eventPayload: refresh.eventPayload)
         let run = makeProcess(request)
-        state.run = run
+        entry.execution = .running(run, pending: nil)
         do {
             try run.start { [weak self, weak run] result in
                 self?.finish(result, run: run)
             }
         } catch {
-            state.run = nil
+            entry.execution = .idle
             log("bar plugin \(id): start failed: \(error.localizedDescription)")
         }
     }
@@ -163,28 +178,29 @@ public final class DesktopBarPluginService {
         if let run {
             terminatingRuns.removeValue(forKey: ObjectIdentifier(run))
         }
-        guard let state = states[result.id], state.run === run else { return }
-        state.run = nil
+        guard let entry = entries[result.id],
+              case .running(let activeRun, let pending) = entry.execution,
+              activeRun === run else { return }
+        entry.execution = .idle
 
         if result.timedOut {
             log("bar plugin \(result.id): timed out")
         } else if result.exitCode != 0 {
             log("bar plugin \(result.id): exited \(result.exitCode)")
         } else {
-            applyOutput(result.stdout, to: result.id, state: state)
+            applyOutput(result.stdout, to: result.id, entry: entry)
         }
 
-        if let pending = state.pending {
-            state.pending = nil
+        if let pending {
             refresh(id: result.id, pending)
         }
     }
 
-    private func applyOutput(_ data: Data, to id: String, state: State) {
+    private func applyOutput(_ data: Data, to id: String, entry: PluginEntry) {
         switch BarPluginOutput.parse(data) {
         case .success(let value):
-            if state.current != value {
-                state.current = value
+            if entry.current != value {
+                entry.current = value
                 onChange?()
             }
         case .failure(let error):
@@ -193,12 +209,13 @@ public final class DesktopBarPluginService {
     }
 
     private func stop(id: String) -> Bool {
-        guard let state = states.removeValue(forKey: id) else { return false }
-        state.timer?.invalidate()
-        if let run = state.run {
+        guard let entry = entries.removeValue(forKey: id) else { return false }
+        entry.timer?.invalidate()
+        if let run = entry.execution.activeRun {
             terminatingRuns[ObjectIdentifier(run)] = run
             run.terminate()
         }
-        return state.current != nil
+        entry.execution = .idle
+        return entry.current != nil
     }
 }
