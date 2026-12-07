@@ -374,6 +374,7 @@ struct WorkspacesSettingsView: View {
                                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                                         .strokeBorder(assigned ? Color.accentColor : Color.primary.opacity(0.12), lineWidth: 1)
                                 )
+                                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                                 .draggable(DraggedWorkspace(workspaceID: id))
                         }
                     }
@@ -451,6 +452,7 @@ struct WorkspacesSettingsView: View {
             }
         }
         .padding(12)
+        .contentShape(Rectangle())
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(targeted ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.04))

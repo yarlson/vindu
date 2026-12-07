@@ -1,10 +1,15 @@
+import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import VinduCore
 
 struct BarSettingsView: View {
     @Bindable var model: SettingsModel
+    @State private var draggedItem: NativeBarItem?
     @State private var targetedZone: BarZone?
     @State private var targetedDock = false
+    @State private var lastReorderAt: Date = .distantPast
+    @State private var dragEndMonitor: Any?
 
     private var bar: NativeBarConfiguration { model.snapshot.ui.bar }
 
@@ -22,6 +27,41 @@ struct BarSettingsView: View {
             }
             .padding(22)
         }
+        .onChange(of: draggedItem) { _, active in
+            if active != nil {
+                installDragEndMonitorIfNeeded()
+            } else {
+                removeDragEndMonitor()
+            }
+        }
+        .onDisappear {
+            finishDragSession()
+            removeDragEndMonitor()
+        }
+    }
+
+    private func installDragEndMonitorIfNeeded() {
+        guard dragEndMonitor == nil else { return }
+        dragEndMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDown, .keyDown]) { event in
+            if draggedItem != nil {
+                finishDragSession()
+            }
+            return event
+        }
+    }
+
+    private func removeDragEndMonitor() {
+        if let monitor = dragEndMonitor {
+            NSEvent.removeMonitor(monitor)
+            dragEndMonitor = nil
+        }
+    }
+
+    private func finishDragSession() {
+        draggedItem = nil
+        targetedZone = nil
+        targetedDock = false
+        model.commitPendingBarReorder()
     }
 
     private var headerSection: some View {
@@ -67,12 +107,13 @@ struct BarSettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            // Live 3-zone bar canvas
-            HStack(spacing: 10) {
-                zoneContainer(.left, alignment: .leading)
-                zoneContainer(.center, alignment: .center)
-                zoneContainer(.right, alignment: .trailing)
+            // Live 3-zone bar canvas (equal-height columns aligned to top)
+            HStack(alignment: .top, spacing: 10) {
+                zoneContainer(.left)
+                zoneContainer(.center)
+                zoneContainer(.right)
             }
+            .fixedSize(horizontal: false, vertical: true)
             .padding(10)
             .background(bar.colors.background.swiftUIColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
@@ -98,7 +139,7 @@ struct BarSettingsView: View {
                         .frame(maxWidth: .infinity, alignment: .center)
                         .padding(.vertical, 10)
                 } else {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 98), spacing: 8)], spacing: 8) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 108), spacing: 8)], spacing: 8) {
                         ForEach(model.availableBarItems, id: \.self) { item in
                             barPill(item, placed: false)
                         }
@@ -106,6 +147,8 @@ struct BarSettingsView: View {
                 }
             }
             .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(targetedDock ? Color.red.opacity(0.12) : Color.primary.opacity(0.04))
@@ -115,28 +158,21 @@ struct BarSettingsView: View {
                     .strokeBorder(targetedDock ? Color.red.opacity(0.6) : Color.primary.opacity(0.08),
                                   style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
             )
-            .dropDestination(for: DraggedBarItem.self) { dropped, _ in
-                var handled = false
-                withAnimation(VinduMotion.snappy) {
-                    for token in dropped {
-                        if let item = token.item {
-                            model.removeBarItem(item)
-                            handled = true
-                        }
-                    }
-                }
-                return handled
-            } isTargeted: { targeting in
-                withAnimation(VinduMotion.smooth) {
-                    targetedDock = targeting
-                }
-            }
+            .onDrop(
+                of: [.plainText],
+                delegate: BarDockDropDelegate(
+                    model: model,
+                    draggedItem: $draggedItem,
+                    targetedZone: $targetedZone,
+                    targetedDock: $targetedDock
+                )
+            )
         }
         .padding(16)
         .vinduSurfaceCard()
     }
 
-    private func zoneContainer(_ zone: BarZone, alignment: Alignment) -> some View {
+    private func zoneContainer(_ zone: BarZone) -> some View {
         let items = model.barItems(in: zone)
         let isTargeted = targetedZone == zone
         return VStack(alignment: .leading, spacing: 6) {
@@ -144,37 +180,36 @@ struct BarSettingsView: View {
                 .font(.system(size: 10, weight: .semibold, design: .rounded))
                 .foregroundStyle(bar.colors.inactive.swiftUIColor)
 
-            FlowWrap(spacing: 6) {
-                if items.isEmpty {
-                    Text("Drop items")
-                        .font(.caption2)
-                        .foregroundStyle(bar.colors.inactive.swiftUIColor.opacity(0.8))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                } else {
+            if items.isEmpty {
+                Text("Drop items here")
+                    .font(.caption2)
+                    .foregroundStyle(bar.colors.inactive.swiftUIColor.opacity(0.8))
+                    .frame(maxWidth: .infinity, minHeight: 34, alignment: .center)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
                     ForEach(items, id: \.self) { item in
                         barPill(item, placed: true)
-                            .dropDestination(for: DraggedBarItem.self) { dropped, _ in
-                                var handled = false
-                                withAnimation(VinduMotion.snappy) {
-                                    for token in dropped {
-                                        if let dragged = token.item {
-                                            if dragged != item {
-                                                model.moveBarItem(dragged, to: zone, before: item)
-                                            }
-                                            handled = true
-                                        }
-                                    }
-                                }
-                                return handled
-                            }
+                            .onDrop(
+                                of: [.plainText],
+                                delegate: BarPillDropDelegate(
+                                    zone: zone,
+                                    targetItem: item,
+                                    model: model,
+                                    draggedItem: $draggedItem,
+                                    targetedZone: $targetedZone,
+                                    targetedDock: $targetedDock,
+                                    lastReorderAt: $lastReorderAt
+                                )
+                            )
                     }
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 34, alignment: alignment)
+
+            Spacer(minLength: 0)
         }
         .padding(8)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: 84, maxHeight: .infinity, alignment: .topLeading)
+        .contentShape(Rectangle())
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(isTargeted ? bar.colors.active.swiftUIColor.opacity(0.22) : Color.white.opacity(0.05))
@@ -183,32 +218,34 @@ struct BarSettingsView: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(isTargeted ? bar.colors.active.swiftUIColor : Color.white.opacity(0.1), lineWidth: isTargeted ? 1.5 : 1)
         )
-        .dropDestination(for: DraggedBarItem.self) { dropped, _ in
-            var handled = false
-            withAnimation(VinduMotion.snappy) {
-                for token in dropped {
-                    if let dragged = token.item {
-                        model.moveBarItem(dragged, to: zone)
-                        handled = true
-                    }
-                }
-            }
-            return handled
-        } isTargeted: { targeting in
-            withAnimation(VinduMotion.smooth) {
-                targetedZone = targeting ? zone : (targetedZone == zone ? nil : targetedZone)
-            }
-        }
+        .onDrop(
+            of: [.plainText],
+            delegate: BarZoneDropDelegate(
+                zone: zone,
+                model: model,
+                draggedItem: $draggedItem,
+                targetedZone: $targetedZone,
+                targetedDock: $targetedDock,
+                lastReorderAt: $lastReorderAt
+            )
+        )
     }
 
     private func barPill(_ item: NativeBarItem, placed: Bool) -> some View {
-        HStack(spacing: 5) {
+        let isDragged = draggedItem == item
+        return HStack(spacing: 6) {
+            if placed {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(bar.colors.foreground.swiftUIColor.opacity(0.45))
+            }
             Image(systemName: item.symbolName)
                 .font(.caption2.weight(.semibold))
             Text(item.displayTitle)
                 .font(.caption.weight(.medium))
                 .lineLimit(1)
             if placed {
+                Spacer(minLength: 4)
                 Button {
                     withAnimation(VinduMotion.snappy) {
                         model.removeBarItem(item)
@@ -216,13 +253,15 @@ struct BarSettingsView: View {
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 8, weight: .bold))
+                        .padding(3)
                         .opacity(0.7)
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .frame(maxWidth: placed ? .infinity : nil, alignment: .leading)
         .foregroundStyle(placed ? bar.colors.foreground.swiftUIColor : Color.primary)
         .background(
             Capsule()
@@ -230,9 +269,30 @@ struct BarSettingsView: View {
         )
         .overlay(
             Capsule()
-                .strokeBorder(placed ? bar.colors.active.swiftUIColor.opacity(0.45) : Color.primary.opacity(0.12), lineWidth: 1)
+                .strokeBorder(
+                    isDragged
+                        ? bar.colors.active.swiftUIColor
+                        : (placed ? bar.colors.active.swiftUIColor.opacity(0.45) : Color.primary.opacity(0.12)),
+                    style: isDragged ? StrokeStyle(lineWidth: 1.5, dash: [4, 3]) : StrokeStyle(lineWidth: 1)
+                )
         )
-        .draggable(DraggedBarItem(item))
+        .opacity(isDragged ? 0.35 : 1.0)
+        .contentShape(Capsule())
+        .onDrag {
+            draggedItem = item
+            return NSItemProvider(object: item.configName as NSString)
+        } preview: {
+            HStack(spacing: 6) {
+                Image(systemName: item.symbolName)
+                    .font(.caption2.weight(.semibold))
+                Text(item.displayTitle)
+                    .font(.caption.weight(.semibold))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .foregroundStyle(bar.colors.foreground.swiftUIColor)
+            .background(bar.colors.active.swiftUIColor.opacity(0.85), in: Capsule())
+        }
     }
 
     private var appearanceCard: some View {
@@ -499,4 +559,187 @@ struct BarSettingsView: View {
             )
         }
     }
+}
+
+private struct BarPillDropDelegate: DropDelegate {
+    let zone: BarZone
+    let targetItem: NativeBarItem
+    let model: SettingsModel
+    @Binding var draggedItem: NativeBarItem?
+    @Binding var targetedZone: BarZone?
+    @Binding var targetedDock: Bool
+    @Binding var lastReorderAt: Date
+
+    private static let swapCooldown: TimeInterval = 0.06
+
+    func validateDrop(info: DropInfo) -> Bool {
+        draggedItem != nil || info.hasItemsConforming(to: [.plainText])
+    }
+
+    func dropEntered(info: DropInfo) {
+        targetedZone = zone
+        targetedDock = false
+        applyHoverReorderIfReady()
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        targetedZone = zone
+        targetedDock = false
+        applyHoverReorderIfReady()
+        return DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        if let dragged = draggedItem {
+            if dragged != targetItem {
+                withAnimation(VinduMotion.snappy) {
+                    model.reorderBarItem(dragged, to: zone, over: targetItem, persist: true)
+                }
+            } else {
+                model.commitPendingBarReorder()
+            }
+            draggedItem = nil
+            targetedZone = nil
+            targetedDock = false
+            return true
+        }
+        return loadDroppedBarItem(from: info) { item in
+            withAnimation(VinduMotion.snappy) {
+                model.reorderBarItem(item, to: zone, over: targetItem, persist: true)
+            }
+            targetedZone = nil
+            targetedDock = false
+        }
+    }
+
+    private func applyHoverReorderIfReady() {
+        guard let dragged = draggedItem,
+              dragged != targetItem,
+              Date().timeIntervalSince(lastReorderAt) >= Self.swapCooldown else {
+            return
+        }
+        lastReorderAt = Date()
+        withAnimation(VinduMotion.snappy) {
+            model.reorderBarItem(dragged, to: zone, over: targetItem, persist: false)
+        }
+    }
+}
+
+private struct BarZoneDropDelegate: DropDelegate {
+    let zone: BarZone
+    let model: SettingsModel
+    @Binding var draggedItem: NativeBarItem?
+    @Binding var targetedZone: BarZone?
+    @Binding var targetedDock: Bool
+    @Binding var lastReorderAt: Date
+
+    func validateDrop(info: DropInfo) -> Bool {
+        draggedItem != nil || info.hasItemsConforming(to: [.plainText])
+    }
+
+    func dropEntered(info: DropInfo) {
+        targetedZone = zone
+        targetedDock = false
+        if let dragged = draggedItem, !model.barItems(in: zone).contains(dragged) {
+            lastReorderAt = Date()
+            withAnimation(VinduMotion.snappy) {
+                model.reorderBarItem(dragged, to: zone, over: nil, persist: false)
+            }
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        targetedZone = zone
+        targetedDock = false
+        return DropProposal(operation: .move)
+    }
+
+    func dropExited(info: DropInfo) {
+        if targetedZone == zone {
+            targetedZone = nil
+        }
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        if let dragged = draggedItem {
+            if !model.barItems(in: zone).contains(dragged) {
+                withAnimation(VinduMotion.snappy) {
+                    model.reorderBarItem(dragged, to: zone, over: nil, persist: true)
+                }
+            } else {
+                model.commitPendingBarReorder()
+            }
+            draggedItem = nil
+            targetedZone = nil
+            targetedDock = false
+            return true
+        }
+        return loadDroppedBarItem(from: info) { item in
+            withAnimation(VinduMotion.snappy) {
+                model.reorderBarItem(item, to: zone, over: nil, persist: true)
+            }
+            targetedZone = nil
+            targetedDock = false
+        }
+    }
+}
+
+private struct BarDockDropDelegate: DropDelegate {
+    let model: SettingsModel
+    @Binding var draggedItem: NativeBarItem?
+    @Binding var targetedZone: BarZone?
+    @Binding var targetedDock: Bool
+
+    func validateDrop(info: DropInfo) -> Bool {
+        draggedItem != nil || info.hasItemsConforming(to: [.plainText])
+    }
+
+    func dropEntered(info: DropInfo) {
+        withAnimation(VinduMotion.smooth) {
+            targetedDock = true
+            targetedZone = nil
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func dropExited(info: DropInfo) {
+        withAnimation(VinduMotion.smooth) {
+            targetedDock = false
+        }
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        if let dragged = draggedItem {
+            withAnimation(VinduMotion.snappy) {
+                model.removeBarItem(dragged)
+            }
+            draggedItem = nil
+            targetedDock = false
+            targetedZone = nil
+            return true
+        }
+        return loadDroppedBarItem(from: info) { item in
+            withAnimation(VinduMotion.snappy) {
+                model.removeBarItem(item)
+            }
+            targetedDock = false
+            targetedZone = nil
+        }
+    }
+}
+
+@MainActor
+private func loadDroppedBarItem(from info: DropInfo, perform: @escaping @MainActor (NativeBarItem) -> Void) -> Bool {
+    guard let provider = info.itemProviders(for: [.plainText]).first else { return false }
+    _ = provider.loadObject(ofClass: NSString.self) { object, _ in
+        guard let raw = object as? String,
+              let item = DraggedBarItem(configName: raw).item else { return }
+        DispatchQueue.main.async {
+            perform(item)
+        }
+    }
+    return true
 }

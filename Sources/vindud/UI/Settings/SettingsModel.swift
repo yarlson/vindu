@@ -67,6 +67,10 @@ struct DraggedBarItem: Codable, Hashable, Transferable {
         self.configName = item.configName
     }
 
+    init(configName: String) {
+        self.configName = configName
+    }
+
     var item: NativeBarItem? {
         switch configName {
         case "workspaces": return .workspaces
@@ -178,6 +182,8 @@ final class SettingsModel {
     private let openOnboardingAction: () -> Void
     private let openConfigFileAction: () -> Void
     private let revealConfigFileAction: () -> Void
+    private var pendingBarCommit = false
+    private var preDragSnapshot: ConfigurationSnapshot?
 
     init(snapshot: ConfigurationSnapshot,
          configPath: String,
@@ -305,7 +311,128 @@ final class SettingsModel {
         }
     }
 
+    /// Direction-aware live reorder for drag-and-drop across pills and zones.
+    ///
+    /// - When `target` is in the same zone as `item`, moves `item` into `target`'s
+    ///   slot using Swift's `Array.move` semantics (so dragging downward by 1 slot
+    ///   actually swaps instead of reinserting at the same index).
+    /// - When `target` is nil (zone background), appends `item` only if it is
+    ///   coming from another zone or the dock, avoiding accidental jumps while
+    ///   crossing gaps between pills in the same zone.
+    /// - Pass `persist: false` during hover preview, then call
+    ///   `commitPendingBarReorder()` on drop so disk writes happen once.
+    func reorderBarItem(_ item: NativeBarItem,
+                        to zone: BarZone,
+                        over target: NativeBarItem? = nil,
+                        persist: Bool = true) {
+        guard !isReadOnlyConfigurationOnly else { return }
+        if case .plugin(let id) = item, snapshot.ui.bar.plugins[id] == nil {
+            return
+        }
+
+        var left = snapshot.ui.bar.left
+        var center = snapshot.ui.bar.center
+        var right = snapshot.ui.bar.right
+
+        func zoneArray(_ z: BarZone) -> [NativeBarItem] {
+            switch z {
+            case .left: return left
+            case .center: return center
+            case .right: return right
+            }
+        }
+
+        func setZoneArray(_ z: BarZone, _ items: [NativeBarItem]) {
+            switch z {
+            case .left: left = items
+            case .center: center = items
+            case .right: right = items
+            }
+        }
+
+        var destination = zoneArray(zone)
+        if let fromIndex = destination.firstIndex(of: item) {
+            guard let target,
+                  let toIndex = destination.firstIndex(of: target),
+                  fromIndex != toIndex else {
+                return
+            }
+            destination.move(
+                fromOffsets: IndexSet(integer: fromIndex),
+                toOffset: toIndex > fromIndex ? toIndex + 1 : toIndex
+            )
+            setZoneArray(zone, destination)
+        } else {
+            left.removeAll { $0 == item }
+            center.removeAll { $0 == item }
+            right.removeAll { $0 == item }
+
+            var updatedDestination = zoneArray(zone)
+            if let target, let index = updatedDestination.firstIndex(of: target) {
+                updatedDestination.insert(item, at: index)
+            } else {
+                updatedDestination.append(item)
+            }
+            setZoneArray(zone, updatedDestination)
+        }
+
+        var weather = snapshot.ui.bar.weather
+        if item == .weather && weather == nil {
+            weather = NativeBarWeather(latitude: 37.7749, longitude: -122.4194, refreshMinutes: 15)
+        }
+
+        let updatedBar = NativeBarConfiguration(
+            enabled: snapshot.ui.bar.enabled,
+            position: snapshot.ui.bar.position,
+            height: snapshot.ui.bar.height,
+            left: left,
+            center: center,
+            right: right,
+            colors: snapshot.ui.bar.colors,
+            workspaceAppIcon: snapshot.ui.bar.workspaceAppIcon,
+            weather: weather,
+            plugins: snapshot.ui.bar.plugins
+        )
+        let updated = ConfigurationSnapshot(
+            schema: snapshot.schema,
+            layout: snapshot.layout,
+            focus: snapshot.focus,
+            workspaces: snapshot.workspaces,
+            ui: UIConfiguration(menuBar: snapshot.ui.menuBar,
+                                focusBorder: snapshot.ui.focusBorder,
+                                bar: updatedBar),
+            keyboard: snapshot.keyboard,
+            startup: snapshot.startup,
+            windows: snapshot.windows
+        )
+
+        if persist {
+            pendingBarCommit = false
+            preDragSnapshot = nil
+            apply(updated)
+        } else {
+            if preDragSnapshot == nil {
+                preDragSnapshot = snapshot
+            }
+            snapshot = updated
+            pendingBarCommit = true
+        }
+    }
+
+    func commitPendingBarReorder() {
+        guard pendingBarCommit else { return }
+        pendingBarCommit = false
+        let candidate = snapshot
+        let rollback = preDragSnapshot
+        preDragSnapshot = nil
+        if !apply(candidate), let rollback {
+            snapshot = rollback
+        }
+    }
+
     func removeBarItem(_ item: NativeBarItem) {
+        pendingBarCommit = false
+        preDragSnapshot = nil
         updateBar { bar in
             NativeBarConfiguration(
                 enabled: bar.enabled,

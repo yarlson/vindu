@@ -92,6 +92,47 @@ struct SettingsModelTests {
         #expect(saved().count == 3)
     }
 
+    @Test func liveReorderMovesDownwardUpwardAcrossZonesAndCommitsOnce() throws {
+        let initial = try makeSnapshot("""
+        schema = 1
+        [ui.bar]
+        enabled = true
+        left = ["menus", "application"]
+        center = []
+        right = ["battery", "volume", "date", "workspaces"]
+        """)
+        let (model, saved) = makeModel(initial: initial)
+
+        // Dragging index 0 downward onto index 1 in a 2-item zone swaps them.
+        model.reorderBarItem(.menus, to: .left, over: .application, persist: false)
+        #expect(model.snapshot.ui.bar.left == [.application, .menus])
+        #expect(saved().isEmpty)
+
+        // Dragging index 1 back upward onto index 0 restores order.
+        model.reorderBarItem(.menus, to: .left, over: .application, persist: false)
+        #expect(model.snapshot.ui.bar.left == [.menus, .application])
+
+        // Dragging downward across multiple items in right zone lands on target slot.
+        model.reorderBarItem(.battery, to: .right, over: .date, persist: false)
+        #expect(model.snapshot.ui.bar.right == [.volume, .date, .battery, .workspaces])
+
+        // Crossing zone background within the same zone does not teleport item to the end.
+        model.reorderBarItem(.volume, to: .right, over: nil, persist: false)
+        #expect(model.snapshot.ui.bar.right == [.volume, .date, .battery, .workspaces])
+
+        // Crossing into another zone's background appends to that zone.
+        model.reorderBarItem(.volume, to: .center, over: nil, persist: false)
+        #expect(model.snapshot.ui.bar.center == [.volume])
+        #expect(model.snapshot.ui.bar.right == [.date, .battery, .workspaces])
+        #expect(saved().isEmpty)
+
+        // Committing persists the final reordered state in a single write.
+        model.commitPendingBarReorder()
+        #expect(saved().count == 1)
+        #expect(saved().last?.ui.bar.center == [.volume])
+        #expect(saved().last?.ui.bar.right == [.date, .battery, .workspaces])
+    }
+
     @Test func workspaceAssignmentsAndRuleReorderingRoundTripCleanly() throws {
         let initial = try makeSnapshot("""
         schema = 1
