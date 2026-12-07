@@ -275,22 +275,7 @@ enum ConfigurationSemanticCompiler {
     }
 
     private static func barItemName(_ item: NativeBarItem) -> String {
-        switch item {
-        case .workspaces: return "workspaces"
-        case .application: return "application"
-        case .menus: return "menus"
-        case .pause: return "pause"
-        case .mode: return "mode"
-        case .layout: return "layout"
-        case .windows: return "windows"
-        case .date: return "date"
-        case .battery: return "battery"
-        case .network: return "network"
-        case .keyboard: return "keyboard"
-        case .volume: return "volume"
-        case .weather: return "weather"
-        case .plugin(let id): return "plugin:\(id)"
-        }
+        item.configName
     }
 
     private static func compileKeyboard(_ file: KeyboardFile?) throws -> KeyboardConfiguration {

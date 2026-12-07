@@ -63,4 +63,45 @@ struct DesktopBarSnapshotTests {
         #expect(DesktopBar.appIconProcessIdentifiers(configuration: configuration, snapshot: snapshot)
                 == expected)
     }
+
+    @Test func resolveActiveApplicationPrefersOwnWindowAndUnmanagedFrontmostOverStaleManagedWindow() {
+        let ownPID: pid_t = 9001
+        let managed = (pid: pid_t(1282), appName: "Rex", windowTitle: "Antigravity")
+
+        // When Vindu Settings is frontmost, show Vindu + window title instead of stale Rex.
+        let own = WindowManager.resolveActiveApplication(
+            managedWindow: managed,
+            systemFocusedSurface: nil,
+            frontmost: (pid: ownPID, name: "Vindu"),
+            ownPID: ownPID,
+            ownKeyWindowTitle: "Vindu Settings"
+        )
+        #expect(own.pid == ownPID)
+        #expect(own.appName == "Vindu")
+        #expect(own.windowTitle == "Vindu Settings")
+
+        // When another unmanaged app (e.g. Finder desktop) is frontmost with nil systemFocusedSurface.
+        let unmanaged = WindowManager.resolveActiveApplication(
+            managedWindow: managed,
+            systemFocusedSurface: nil,
+            frontmost: (pid: 500, name: "Finder"),
+            ownPID: ownPID,
+            ownKeyWindowTitle: ""
+        )
+        #expect(unmanaged.pid == 500)
+        #expect(unmanaged.appName == "Finder")
+        #expect(unmanaged.windowTitle == "")
+
+        // When the managed window itself is focused, keep its app and title.
+        let focused = WindowManager.resolveActiveApplication(
+            managedWindow: managed,
+            systemFocusedSurface: 0x13d,
+            frontmost: (pid: 1282, name: "Rex"),
+            ownPID: ownPID,
+            ownKeyWindowTitle: ""
+        )
+        #expect(focused.pid == 1282)
+        #expect(focused.appName == "Rex")
+        #expect(focused.windowTitle == "Antigravity")
+    }
 }

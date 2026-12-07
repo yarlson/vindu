@@ -8,6 +8,9 @@ enum DaemonStartResult: Equatable {
 }
 
 final class DaemonCoordinator {
+    var onStateChanged: (() -> Void)?
+    var onOpenSettings: (() -> Void)?
+
     private let controller: ConfigurationController
     private let usesDefaultPath: Bool
     private let requestAccessibility: () -> Void
@@ -20,6 +23,9 @@ final class DaemonCoordinator {
     private var accessibilityGranted = false
     private var shuttingDown = false
     private var wroteCanonicalDefault = false
+    private var lastSavedAt = 0.0
+    private var lastSavedData: Data?
+    private(set) var lastStartFailedDueToRunningInstance = false
 
     init(configPath: String,
          usesDefaultPath: Bool,
@@ -32,8 +38,15 @@ final class DaemonCoordinator {
     }
 
     var configPath: String { controller.path }
+    var activeSnapshot: ConfigurationSnapshot? { controller.activeSnapshot }
+    var currentStatus: ConfigStatus { controller.status(daemonState: daemonState) }
+    var isWaitingForAccessibility: Bool { windowManager == nil && controller.activeSnapshot != nil }
+    var connectedMonitorNames: [String] {
+        windowManager?.monitorMgr.monitors.map(\.name) ?? []
+    }
 
     func start() -> DaemonStartResult {
+        lastStartFailedDueToRunningInstance = false
         do {
             let eventBroadcaster = EventBroadcaster(path: VinduPaths.eventSocketPath)
             try eventBroadcaster.start()
@@ -45,6 +58,9 @@ final class DaemonCoordinator {
             try server.start()
             ipc = server
         } catch {
+            if case SecureSocketError.alreadyRunning = error {
+                lastStartFailedDueToRunningInstance = true
+            }
             log("\(error)")
             stopControlPlane()
             return .failed(exitStatus: Self.startupExitStatus(for: error))
@@ -57,7 +73,7 @@ final class DaemonCoordinator {
         wroteCanonicalDefault = controller.lastLoadWroteCanonicalDefault
 
         let configWatcher = ConfigWatcher(path: controller.path) { [weak self] in
-            self?.reloadConfiguration()
+            self?.reloadFromWatcher()
         }
         configWatcher.start()
         watcher = configWatcher
@@ -77,6 +93,18 @@ final class DaemonCoordinator {
         guard !shuttingDown else { return }
         accessibilityGranted = true
         startWindowManagerIfReady()
+        onStateChanged?()
+    }
+
+    @discardableResult
+    func saveConfiguration(_ snapshot: ConfigurationSnapshot) -> ConfigurationActivationResult {
+        let result = controller.save(snapshot)
+        if case .activated(let saved) = result {
+            lastSavedAt = CFAbsoluteTimeGetCurrent()
+            lastSavedData = Data(ConfigurationSerializer.serialize(saved).utf8)
+        }
+        handleActivation(result)
+        return result
     }
 
     func shutdown() {
@@ -112,6 +140,7 @@ final class DaemonCoordinator {
         case .rejected(let diagnostics):
             report(diagnostics)
         }
+        onStateChanged?()
     }
 
     private func requestAccessibilityIfNeeded() {
@@ -131,12 +160,26 @@ final class DaemonCoordinator {
             broadcastEvent: { [weak self] event in self?.events?.broadcast(event) },
             runtimeWarningsChanged: { [weak self] warnings in
                 self?.controller.replaceRuntimeWarnings(warnings)
+                self?.onStateChanged?()
             },
             quit: { [weak self] in self?.shutdown() },
-            focusDesktop: activateFinder
+            focusDesktop: activateFinder,
+            openSettings: { [weak self] in self?.onOpenSettings?() }
         )
         windowManager = manager
         manager.bootstrap()
+        onStateChanged?()
+    }
+
+    private func reloadFromWatcher() {
+        if let lastSavedData,
+           CFAbsoluteTimeGetCurrent() - lastSavedAt < 1.5,
+           let current = try? Data(contentsOf: URL(fileURLWithPath: controller.path)),
+           current == lastSavedData {
+            self.lastSavedData = nil
+            return
+        }
+        _ = reloadConfiguration()
     }
 
     @discardableResult

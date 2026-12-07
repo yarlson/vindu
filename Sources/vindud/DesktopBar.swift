@@ -25,6 +25,82 @@ struct DesktopBarSnapshot {
     let plugins: [String: BarPluginValue]
 }
 
+struct OnScreenMenuBarWindow: Equatable {
+    let layer: Int
+    let bounds: CGRect
+    let alpha: Double
+    let ownerPID: pid_t
+}
+
+enum DesktopBarLevelPolicy {
+    static let mainMenuLayer = Int(CGWindowLevelForKey(.mainMenuWindow))
+    static let aboveHiddenMenuBarLevel = NSWindow.Level(
+        rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 1
+    )
+
+    /// Returns whether the macOS system menu bar is currently visible over
+    /// `barRect` (top-left global CG coordinates).
+    ///
+    /// On macOS 27+, `MenuBarAgent` keeps an invisible `stripTap` catcher at
+    /// `kCGStatusWindowLevel` (25) even while the menu bar is hidden, while the
+    /// visible menu bar itself is at `kCGMainMenuWindowLevel` (24) and is only
+    /// onscreen when revealed. On macOS 15–26, Window Server's `Menubar` window
+    /// is also at `kCGMainMenuWindowLevel` (24) and moves offscreen when hidden.
+    static func isSystemMenuBarVisible(
+        in barRect: CGRect,
+        onScreenWindows: [OnScreenMenuBarWindow],
+        ownPID: pid_t
+    ) -> Bool {
+        onScreenWindows.contains { window in
+            guard window.layer == mainMenuLayer,
+                  window.ownerPID != ownPID,
+                  window.alpha > 0.01 else { return false }
+            let overlap = window.bounds.intersection(barRect)
+            return !overlap.isNull && overlap.width > 0 && overlap.height > 2
+        }
+    }
+
+    /// Chooses the panel window level for a desktop bar:
+    /// - Bottom bars stay at `.floating`.
+    /// - Top bars sit one level above `kCGStatusWindowLevel` (26) while the
+    ///   system menu bar is hidden so clicks reach Vindu instead of hitting
+    ///   `MenuBarAgent`'s `stripTap` window (level 25), and yield to `.floating`
+    ///   (3) whenever the system menu bar is revealed so it can appear on top.
+    static func panelLevel(
+        position: BarPosition,
+        barRect: CGRect,
+        onScreenWindows: [OnScreenMenuBarWindow],
+        ownPID: pid_t
+    ) -> NSWindow.Level {
+        guard position == .top else { return .floating }
+        if isSystemMenuBarVisible(in: barRect, onScreenWindows: onScreenWindows, ownPID: ownPID) {
+            return .floating
+        }
+        return aboveHiddenMenuBarLevel
+    }
+
+    static func currentOnScreenMainMenuWindows() -> [OnScreenMenuBarWindow] {
+        guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID)
+                as? [[String: Any]] else {
+            return []
+        }
+        var windows: [OnScreenMenuBarWindow] = []
+        for entry in info {
+            guard let layer = entry[kCGWindowLayer as String] as? Int,
+                  layer == mainMenuLayer,
+                  let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: boundsDict),
+                  let ownerPID = entry[kCGWindowOwnerPID as String] as? pid_t else {
+                continue
+            }
+            let alpha = (entry[kCGWindowAlpha as String] as? Double) ?? 1.0
+            windows.append(OnScreenMenuBarWindow(layer: layer, bounds: bounds,
+                                                 alpha: alpha, ownerPID: ownerPID))
+        }
+        return windows
+    }
+}
+
 /// Same-process desktop bar. It deliberately uses vindu's own state instead of
 /// subscribing to the public IPC stream from inside the daemon.
 final class DesktopBar {
@@ -37,6 +113,41 @@ final class DesktopBar {
     private var views: [CGDirectDisplayID: DesktopBarView] = [:]
     private var appIcons: [pid_t: NSImage] = [:]
     private let menuBar = DesktopBarMenuBar()
+    private let systemChrome = SystemChromeManager()
+    private var currentPosition: BarPosition = .top
+    private var topBarRects: [CGDirectDisplayID: CGRect] = [:]
+    private var hoveredTopMonitors: Set<CGDirectDisplayID> = []
+    private var temporarilyYieldedMonitors: Set<CGDirectDisplayID> = []
+    private var menuBarRevealTimer: Timer?
+    private var distributedObserver: NSObjectProtocol?
+    private var spaceObserver: NSObjectProtocol?
+
+    init() {
+        distributedObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("AppleInterfaceMenuBarHidingChangedNotification"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleSystemMenuBarPreferenceChanged()
+        }
+        spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.syncPanelLevels()
+        }
+    }
+
+    deinit {
+        menuBarRevealTimer?.invalidate()
+        if let distributedObserver {
+            DistributedNotificationCenter.default().removeObserver(distributedObserver)
+        }
+        if let spaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(spaceObserver)
+        }
+    }
 
     func update(configuration: NativeBarConfiguration, snapshot: DesktopBarSnapshot,
                 primaryHeight: Double) {
@@ -45,6 +156,7 @@ final class DesktopBar {
             return
         }
 
+        currentPosition = configuration.position
         refreshAppIcons(configuration: configuration, snapshot: snapshot)
         menuBar.sync(owner: configuration.contains(.menus) ? snapshot.menuBarOwner : nil)
         let live = Set(snapshot.monitors.map(\.id))
@@ -52,21 +164,32 @@ final class DesktopBar {
             removePanel(for: id)
         }
 
+        var nextTopBarRects: [CGDirectDisplayID: CGRect] = [:]
         for monitor in snapshot.monitors {
             let panel = panel(for: monitor.id)
             let view = view(for: monitor.id)
             view.onWorkspaceSelected = { [weak self] workspaceID in
                 self?.onWorkspaceSelected?(workspaceID, monitor.id)
             }
-            view.onMenuSelected = { [weak self] index in
-                self?.menuBar.toggle(index)
+            view.onMenuSelected = { [weak self] index, anchor in
+                self?.menuBar.toggle(index, anchorView: anchor)
             }
-            panel.setFrame(Self.panelFrame(for: monitor, configuration: configuration,
-                                           primaryHeight: primaryHeight), display: true)
+            view.onPointerHoverChanged = { [weak self] hovering in
+                self?.handlePointerHoverChanged(hovering, monitorID: monitor.id)
+            }
+            let topLeftRect = BarGeometry.barRect(displayFrame: monitor.frame, usable: monitor.usable,
+                                                  configuration: configuration)
+            if configuration.position == .top {
+                nextTopBarRects[monitor.id] = topLeftRect
+            }
+            panel.setFrame(Self.appKitFrame(fromTopLeft: topLeftRect, primaryHeight: primaryHeight),
+                           display: true)
             view.render(configuration: configuration, snapshot: snapshot, monitor: monitor,
                         appIcons: appIcons, menus: menuBar.menus)
             panel.orderFrontRegardless()
         }
+        topBarRects = nextTopBarRects
+        syncPanelLevels()
     }
 
     func hide() {
@@ -74,7 +197,83 @@ final class DesktopBar {
             removePanel(for: id)
         }
         appIcons.removeAll()
+        topBarRects.removeAll()
+        hoveredTopMonitors.removeAll()
+        temporarilyYieldedMonitors.removeAll()
+        menuBarRevealTimer?.invalidate()
+        menuBarRevealTimer = nil
         menuBar.sync(owner: nil)
+    }
+
+    private func handlePointerHoverChanged(_ hovering: Bool, monitorID: CGDirectDisplayID) {
+        if hovering {
+            hoveredTopMonitors.insert(monitorID)
+        } else {
+            hoveredTopMonitors.remove(monitorID)
+        }
+        syncPanelLevels()
+    }
+
+    private func handleSystemMenuBarPreferenceChanged() {
+        syncPanelLevels()
+        // macOS animates the menu bar sliding in or out; re-check once settled.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            self?.syncPanelLevels()
+        }
+    }
+
+    private func syncPanelLevels() {
+        guard currentPosition == .top, !topBarRects.isEmpty else {
+            for panel in panels.values where panel.level != .floating {
+                panel.level = .floating
+            }
+            temporarilyYieldedMonitors.removeAll()
+            updateMenuBarRevealTimer()
+            return
+        }
+
+        let onScreenWindows = DesktopBarLevelPolicy.currentOnScreenMainMenuWindows()
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let autoHidden = systemChrome.isSystemMenuBarAutoHidden
+
+        for (id, barRect) in topBarRects {
+            guard let panel = panels[id] else { continue }
+            let targetLevel = DesktopBarLevelPolicy.panelLevel(
+                position: .top,
+                barRect: barRect,
+                onScreenWindows: onScreenWindows,
+                ownPID: ownPID
+            )
+            if panel.level != targetLevel {
+                panel.level = targetLevel
+                if targetLevel == DesktopBarLevelPolicy.aboveHiddenMenuBarLevel {
+                    panel.orderFrontRegardless()
+                }
+            }
+            if targetLevel == .floating, autoHidden {
+                temporarilyYieldedMonitors.insert(id)
+            } else {
+                temporarilyYieldedMonitors.remove(id)
+            }
+        }
+        updateMenuBarRevealTimer()
+    }
+
+    private func updateMenuBarRevealTimer() {
+        let shouldMonitor = currentPosition == .top
+            && !topBarRects.isEmpty
+            && (!hoveredTopMonitors.isEmpty || !temporarilyYieldedMonitors.isEmpty)
+        if shouldMonitor {
+            guard menuBarRevealTimer == nil else { return }
+            let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+                self?.syncPanelLevels()
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            menuBarRevealTimer = timer
+        } else {
+            menuBarRevealTimer?.invalidate()
+            menuBarRevealTimer = nil
+        }
     }
 
     static func appIconProcessIdentifiers(configuration: NativeBarConfiguration,
@@ -95,8 +294,14 @@ final class DesktopBar {
                                  snapshot: DesktopBarSnapshot) {
         let pids = Self.appIconProcessIdentifiers(configuration: configuration, snapshot: snapshot)
         appIcons = appIcons.filter { pids.contains($0.key) }
+        let ownPID = ProcessInfo.processInfo.processIdentifier
         for pid in pids where appIcons[pid] == nil {
-            appIcons[pid] = NSRunningApplication(processIdentifier: pid)?.icon
+            if pid == ownPID {
+                appIcons[pid] = NSApp.applicationIconImage
+                    ?? NSRunningApplication(processIdentifier: pid)?.icon
+            } else {
+                appIcons[pid] = NSRunningApplication(processIdentifier: pid)?.icon
+            }
         }
     }
 
@@ -116,6 +321,7 @@ final class DesktopBar {
         panel.hasShadow = false
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panels[id] = panel
         return panel
@@ -133,17 +339,17 @@ final class DesktopBar {
         panels[id]?.orderOut(nil)
         panels.removeValue(forKey: id)
         views.removeValue(forKey: id)
+        topBarRects.removeValue(forKey: id)
+        hoveredTopMonitors.remove(id)
+        temporarilyYieldedMonitors.remove(id)
     }
 
-    private static func panelFrame(for monitor: Monitor,
-                                   configuration: NativeBarConfiguration,
-                                   primaryHeight: Double) -> CGRect {
-        let topLeft = BarGeometry.barRect(displayFrame: monitor.frame, usable: monitor.usable,
-                                          configuration: configuration)
-        return CGRect(x: topLeft.minX,
-                      y: primaryHeight - topLeft.maxY,
-                      width: topLeft.width,
-                      height: topLeft.height)
+    private static func appKitFrame(fromTopLeft topLeft: CGRect,
+                                    primaryHeight: Double) -> CGRect {
+        CGRect(x: topLeft.minX,
+               y: primaryHeight - topLeft.maxY,
+               width: topLeft.width,
+               height: topLeft.height)
     }
 }
 
@@ -155,12 +361,14 @@ private final class UnconstrainedPanel: NSPanel {
 
 final class DesktopBarView: NSView {
     var onWorkspaceSelected: ((Int) -> Void)?
-    var onMenuSelected: ((Int) -> Void)?
+    var onMenuSelected: ((Int, NSView) -> Void)?
+    var onPointerHoverChanged: ((Bool) -> Void)?
 
     private let left = NSStackView()
     private let center = NSStackView()
     private let appView = DesktopBarAppView()
     private let right = NSStackView()
+    private var hoverTrackingArea: NSTrackingArea?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -170,6 +378,31 @@ final class DesktopBarView: NSView {
     required init?(coder: NSCoder) {
         super.init(coder: coder)
         configure()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverTrackingArea {
+            removeTrackingArea(hoverTrackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        onPointerHoverChanged?(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        onPointerHoverChanged?(false)
     }
 
     func render(configuration: NativeBarConfiguration, snapshot: DesktopBarSnapshot,
@@ -187,7 +420,7 @@ final class DesktopBarView: NSView {
         }
         // The system opens each dropdown under the frame its menu bar keeps
         // for the title, so leading menus start where that menu bar starts.
-        if configuration.left.first == .menus, menus.isShown(on: monitor),
+        if configuration.left.first == .menus, menus.usesSystemFrames, menus.isShown(on: monitor),
            let first = menus.titles.first {
             leftLeading?.constant = first.frame.minX - monitor.frame.minX
         } else {
@@ -297,7 +530,9 @@ final class DesktopBarView: NSView {
                 guard menus.isShown(on: monitor) else { continue }
                 stack.addArrangedSubview(DesktopBarMenusView(
                     menus: menus, colors: configuration.colors, metrics: metrics,
-                    onSelect: { [weak self] index in self?.onMenuSelected?(index) }
+                    onSelect: { [weak self] index, anchor in
+                        self?.onMenuSelected?(index, anchor)
+                    }
                 ))
             default:
                 guard let presentation = indicatorPresentation(

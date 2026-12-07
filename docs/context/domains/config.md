@@ -123,7 +123,11 @@ reload swaps the full snapshot on the main queue, rebuilds the input map, update
 layout and UI policy, reconciles display assignments, restarts affected plugins,
 and broadcasts `configreloaded`. Layout runtime overrides survive a config reload.
 
-A failed reload keeps the active snapshot. `vinductl config status` reports the
+A failed reload keeps the active snapshot. GUI Settings edits serialize a
+candidate `ConfigurationSnapshot` canonically through `ConfigurationSerializer`,
+validate it through `ConfigurationCompiler`, atomically replace `vindu.toml`,
+and activate directly through `ConfigurationController` while suppressing the
+duplicate `ConfigWatcher` reload. `vinductl config status` reports the
 selected path, daemon state, active schema, latest attempt, rejected diagnostics,
 and runtime warnings. `vinductl config reload` requests a load and reports success
 or failure. `vinductl config check [path]` compiles a file offline, never contacts

@@ -52,7 +52,7 @@ struct DesktopBarMenusTests {
     @Test func clickingATitleReportsItsIndex() throws {
         let view = try render(DesktopBarMenus(titles: titles), on: main)
         var selected: [Int] = []
-        view.onMenuSelected = { selected.append($0) }
+        view.onMenuSelected = { index, _ in selected.append(index) }
 
         menuButtons(in: view)[1].performClick(nil)
 
@@ -67,6 +67,29 @@ struct DesktopBarMenusTests {
     ])
     func pointerSwitchesOnlyToTheTitleUnderIt(point: CGPoint, expected: Int?) {
         #expect(DesktopBarMenus(titles: titles).titleIndex(at: point) == expected)
+    }
+
+    @Test func inProcessMainMenuTitlesRenderBoldAppNameWithoutAppleLogoAndRespectMonitor() throws {
+        let localMenus = DesktopBarMenus(
+            titles: [
+                DesktopBarMenuTitle(title: "Vindu", frame: .zero, kind: .application),
+                DesktopBarMenuTitle(title: "Edit", frame: .zero, kind: .regular),
+                DesktopBarMenuTitle(title: "Window", frame: .zero, kind: .regular),
+            ],
+            targetMonitorID: main.id
+        )
+
+        let mainView = try render(localMenus, on: main)
+        let buttons = menuButtons(in: mainView)
+        #expect(buttons.count == 3)
+        #expect(buttons[0].image == nil)
+        #expect(buttons[0].attributedTitle.string == "Vindu")
+        #expect(buttons[1].attributedTitle.string == "Edit")
+        #expect(buttons[2].attributedTitle.string == "Window")
+        #expect(buttons.allSatisfy { $0.frame.width > 0 })
+
+        let sideView = try render(localMenus, on: side)
+        #expect(menuButtons(in: sideView).isEmpty)
     }
 
     private func render(_ menus: DesktopBarMenus, on monitor: Monitor) throws -> DesktopBarView {

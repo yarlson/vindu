@@ -1,8 +1,13 @@
-# vindu
-
-[![CI](https://github.com/yarlson/vindu/actions/workflows/ci.yml/badge.svg)](https://github.com/yarlson/vindu/actions/workflows/ci.yml)
-
-A dynamic tiling window manager for macOS.
+<div align="center">
+  <img src="assets/vindu-logo.png" alt="Vindu logo" width="112" height="112">
+  <h1>vindu</h1>
+  <p>A dynamic tiling window manager for macOS.</p>
+  <p>
+    <a href="https://github.com/yarlson/vindu/actions/workflows/ci.yml"><img src="https://github.com/yarlson/vindu/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+    <img src="https://img.shields.io/badge/macOS-15%2B-0f172a?logo=apple&logoColor=white" alt="macOS 15+">
+    <img src="https://img.shields.io/badge/arch-Apple%20Silicon%20%26%20Intel-0f172a" alt="Apple Silicon and Intel">
+  </p>
+</div>
 
 ![Vindu, a dynamic tiling window manager for macOS](assets/vindu-hero.png)
 
@@ -25,17 +30,18 @@ tiling continues without the border.
 
 ## Quick start
 
-Vindu needs macOS 13 or later. Release binaries are universal, so they run on
-Apple Silicon and Intel Macs.
+Vindu needs macOS 15 (Sequoia) or later. Releases ship as a Developer ID signed
+and Apple-notarized universal macOS app (`Vindu.app`) for Apple Silicon and Intel
+Macs.
 
 ```sh
-brew install yarlson/tap/vindu
-brew services start vindu
+brew install --cask yarlson/tap/vindu
 ```
 
-The first start writes `~/.config/vindu/vindu.toml`. Vindu validates the file
-before it asks for Accessibility access. Enable `vindud` in System Settings →
-Privacy & Security → Accessibility, then windows tile without a restart.
+Open **Vindu** from Applications. The built-in Setup Assistant checks your
+installation path, retires any older CLI or Homebrew background LaunchAgents,
+guides you through granting Accessibility access, and registers Start at Login.
+The first start also writes `~/.config/vindu/vindu.toml`.
 
 Try these actions:
 
@@ -46,25 +52,29 @@ Try these actions:
 5. Press `alt + s` to show the scratchpad. `alt + shift + s` sends a window to it.
 6. Hold `alt` and drag a window through the grid.
 
-The first launch shows a keybinding sheet. The menu bar item can show it again,
-pause tiling, open the config, or quit. `alt + shift + p` also pauses tiling.
-Service logs are in `~/Library/Logs/vindu/vindud.log`.
+Open **Settings…** (`⌘,`) from the menu bar item to drag and drop desktop bar
+zones, assign workspaces to displays, reorder window rules, and preview layouts
+live—changes validate and write back to `~/.config/vindu/vindu.toml`. The menu
+bar item also opens the keybinding sheet, pauses tiling (`alt + shift + p`),
+opens the raw config file, or quits.
 
 ### Install without Homebrew
 
-Each release has a universal ZIP, a `checksums.txt` file, and a build
+Each release ships a signed, notarized, stapled universal disk image
+(`Vindu-vX.Y.Z-macos-universal.dmg`), a `checksums.txt` file, and a build
 provenance attestation. Download and verify them with the GitHub CLI:
 
 ```sh
 gh release download --repo yarlson/vindu \
-  --pattern 'vindu-*-macos-universal.zip' --pattern checksums.txt
+  --pattern 'Vindu-*-macos-universal.dmg' --pattern checksums.txt
 shasum -a 256 -c checksums.txt
-gh attestation verify vindu-*-macos-universal.zip --repo yarlson/vindu
-unzip vindu-*-macos-universal.zip
+gh attestation verify Vindu-*-macos-universal.dmg --repo yarlson/vindu
+open Vindu-*-macos-universal.dmg
 ```
 
-Move `vindu/vindud` and `vindu/vinductl` to a directory on your `PATH`. Then run
-`vindud --install-service` to start Vindu at login.
+Drag **Vindu.app** into **Applications** and open it. Inside Settings (or the
+Setup Assistant), you can optionally link the bundled `vinductl` CLI onto your
+`PATH`.
 
 ## Configuration
 
@@ -316,15 +326,18 @@ schema.
 - `vinductl config check` validates the file without contacting the daemon.
 - A window that does not tile may be a dialog or utility panel. `alt + v`
   changes the focused window between floating and tiled.
-- If binds stop after a rebuild, re-enable `vindud` under Accessibility. macOS
-  ties the grant to the binary identity.
-- To restore defaults, remove `~/.config/vindu/vindu.toml` while no legacy
-  `vindu.conf` remains, then restart Vindu.
-- Stop the service with `brew services stop vindu`.
+- If binds stop after a local unsigned rebuild, re-enable `Vindu` under
+  System Settings → Privacy & Security → Accessibility. Signed releases keep
+  the grant across upgrades.
+- To restore defaults, click **Reset to Defaults** in Settings → General, or
+  remove `~/.config/vindu/vindu.toml` while no legacy `vindu.conf` remains and
+  relaunch Vindu.
+- Quit Vindu from the menu bar item (or `alt + shift + m`). Disable Start at
+  Login in Settings → General.
 
 To report a bug, open a [GitHub issue](https://github.com/yarlson/vindu/issues).
-Include your macOS version, the `vinductl --version` output, and the relevant
-lines from `~/Library/Logs/vindu/vindud.log`.
+Include your macOS version, the `vinductl --version` output, and stderr output
+from running `/Applications/Vindu.app/Contents/MacOS/Vindu` in Terminal.
 
 ## Development
 
@@ -333,31 +346,33 @@ git clone https://github.com/yarlson/vindu
 cd vindu
 make build
 make test
-make install
-vindud --install-service
-vindud --config ./vindu.toml --install-service
-vindud --uninstall-service
+make app
+make dmg
 ```
 
-The default service does not store a config argument, so it keeps the standard
-native selection rules. A service installed with an explicit `--config` keeps
-that resolved path. Reinstall an existing service after upgrading from a build
-that stored the old default path.
+`make app` assembles and signs `.build/Vindu.app` (including `vinductl` and
+compiled app icons). `make dmg` builds a styled `.build/Vindu.dmg` via
+`dmgbuild`. Pass `SIGN_IDENTITY="Developer ID Application: ..."` to sign locally
+with your Apple Developer identity.
 
-`VinduCore` owns the strict compiler, immutable configuration types, actions,
-layouts, workspace registry, rule matching, and public IPC models.
-`VinduDaemonSupport` owns testable file, socket, watcher, plugin, weather, and
-LaunchAgent boundaries. `vindud` owns AppKit, Accessibility, input, monitor, and
-runtime orchestration. `VinduBorderEngine` contains all private WindowServer
-calls and disables only the border when that boundary fails.
+`VinduCore` owns the strict compiler, canonical TOML serializer, immutable
+configuration types, actions, layouts, workspace registry, rule matching, and
+public IPC models. `VinduDaemonSupport` owns testable file, socket, watcher,
+plugin, weather, bundle-location, legacy LaunchAgent, and CLI symlink
+boundaries. `vindud` (packaged as `Vindu.app`) owns AppKit/SwiftUI, Onboarding,
+Settings, Accessibility, input, monitor, and runtime orchestration.
+`VinduBorderEngine` contains all private WindowServer calls and disables only
+the border when that boundary fails.
 
 [`docs/context/`](docs/context/context-map.md) describes the architecture,
 invariants, and release pipeline. [`AGENTS.md`](AGENTS.md) lists the repository
 rules for contributors and coding agents.
 
 > [!WARNING]
-> Do not run a Homebrew service and a development service at the same time. Two
-> window managers will fight over the same windows.
+> Do not run two Vindu instances at the same time (for example, an installed
+> `/Applications/Vindu.app` and a local development build). The command socket
+> enforces single-instance ownership, and Onboarding automatically detects and
+> retires older CLI/Homebrew LaunchAgents.
 
 Live Accessibility, AppKit, notch, and private border behavior still require a
 real logged-in macOS session. The repository tests do not simulate those

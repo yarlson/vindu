@@ -1,0 +1,27 @@
+# Rendered by .github/workflows/release.yml on each tag and pushed to
+# yarlson/homebrew-tap. Edit this template, not the tap copy.
+cask "vindu" do
+  version "__VERSION__"
+  sha256 "__SHA256__"
+
+  url "https://github.com/yarlson/vindu/releases/download/__TAG__/Vindu-__TAG__-macos-universal.dmg"
+  name "Vindu"
+  desc "Dynamic tiling window manager"
+  homepage "https://github.com/yarlson/vindu"
+
+  depends_on macos: ">= :sequoia"
+
+  app "Vindu.app"
+  binary "#{appdir}/Vindu.app/Contents/MacOS/vinductl"
+
+  uninstall launchctl: [
+              "com.vindu.daemon",
+              "homebrew.mxcl.vindu",
+            ],
+            quit:      "dev.yarlson.vindu"
+
+  zap trash: [
+    "~/Library/Logs/vindu",
+    "~/Library/Preferences/dev.yarlson.vindu.plist",
+  ]
+end

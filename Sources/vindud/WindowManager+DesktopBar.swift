@@ -67,17 +67,35 @@ extension WindowManager {
 
         let active = focusedWindow.flatMap { windows[$0] }
         let frontmost = NSWorkspace.shared.frontmostApplication
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let ownKeyWindow = NSApp.keyWindow
+        let resolvedApp = Self.resolveActiveApplication(
+            managedWindow: active.map { ($0.pid, $0.clazz, $0.title) },
+            systemFocusedSurface: systemFocusedSurface,
+            frontmost: frontmost.map { ($0.processIdentifier, $0.localizedName ?? "") },
+            ownPID: ownPID,
+            ownKeyWindowTitle: ownKeyWindow?.title ?? ""
+        )
+        let ownMonitorID: CGDirectDisplayID? = {
+            if let screenNumber = ownKeyWindow?.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
+                return CGDirectDisplayID(screenNumber.uint32Value)
+            }
+            return monitorMgr.byID(focusedMonitorID)?.id ?? monitorMgr.primary?.id
+        }()
         let requests = DesktopBarSystemInfoRequests(configuration: configuration.ui.bar)
         return DesktopBarSnapshot(
             monitors: monitorMgr.monitors,
             workspaces: workspaces,
             activeWorkspaces: activeWS,
-            appProcessIdentifier: active?.pid ?? frontmost?.processIdentifier,
-            appName: active?.clazz ?? frontmost?.localizedName ?? "",
-            windowTitle: active?.title ?? "",
+            appProcessIdentifier: resolvedApp.pid,
+            appName: resolvedApp.appName,
+            windowTitle: resolvedApp.windowTitle,
             menuBarOwner: frontmost.map {
-                DesktopBarMenuBarOwner(processIdentifier: $0.processIdentifier,
-                                       focusedSurface: systemFocusedSurface)
+                DesktopBarMenuBarOwner(
+                    processIdentifier: $0.processIdentifier,
+                    focusedSurface: systemFocusedSurface,
+                    monitorID: $0.processIdentifier == ownPID ? ownMonitorID : nil
+                )
             },
             layout: configuration.layout.kind,
             submap: tap.activeMode == "default" ? "" : tap.activeMode,
@@ -86,5 +104,26 @@ extension WindowManager {
                                                  weather: desktopBarRefresh.currentWeather),
             plugins: desktopBarRefresh.currentPlugins
         )
+    }
+
+    static func resolveActiveApplication(
+        managedWindow: (pid: pid_t, appName: String, windowTitle: String)?,
+        systemFocusedSurface: WindowID?,
+        frontmost: (pid: pid_t, name: String)?,
+        ownPID: pid_t,
+        ownKeyWindowTitle: String
+    ) -> (pid: pid_t?, appName: String, windowTitle: String) {
+        if let frontmost, frontmost.pid == ownPID {
+            let name = frontmost.name.isEmpty ? VinduAppIdentity.displayName : frontmost.name
+            return (ownPID, name, ownKeyWindowTitle)
+        }
+        if let managedWindow,
+           systemFocusedSurface != nil || frontmost == nil || managedWindow.pid == frontmost?.pid {
+            return (managedWindow.pid, managedWindow.appName, managedWindow.windowTitle)
+        }
+        if let frontmost {
+            return (frontmost.pid, frontmost.name, "")
+        }
+        return (nil, "", "")
     }
 }

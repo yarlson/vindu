@@ -116,6 +116,7 @@ final class WindowManager {
     let runtimeWarningsChanged: ([LocatedConfigDiagnostic]) -> Void
     let quit: () -> Void
     let focusDesktop: () -> Void
+    let openSettings: () -> Void
     /// Tiling suspended (`pause` dispatcher): no frame enforcement, non-pause
     /// chords pass through. Resume reasserts the grid.
     private(set) var paused = false
@@ -149,6 +150,7 @@ final class WindowManager {
          runtimeWarningsChanged: @escaping ([LocatedConfigDiagnostic]) -> Void,
          quit: @escaping () -> Void,
          focusDesktop: @escaping () -> Void,
+         openSettings: @escaping () -> Void = {},
          monitorMgr: MonitorManager = MonitorManager(),
          geometryBackend: WindowGeometryBackend? = nil) {
         self.monitorMgr = monitorMgr
@@ -160,6 +162,7 @@ final class WindowManager {
         self.runtimeWarningsChanged = runtimeWarningsChanged
         self.quit = quit
         self.focusDesktop = focusDesktop
+        self.openSettings = openSettings
         registry.onCreate = { [weak self] ws in self?.broadcast(.createworkspace(ws.name)) }
         registry.onDestroy = { [weak self] ws in self?.broadcast(.destroyworkspace(ws.name)) }
     }
@@ -189,6 +192,7 @@ final class WindowManager {
         }
 
         statusItem.onPauseToggle = { [weak self] in _ = self?.dispatch(.pause(.toggle)) }
+        statusItem.onOpenSettings = { [weak self] in self?.openSettings() }
         statusItem.onShowKeybindings = { [weak self] in self?.toggleCheatSheet() }
         statusItem.onOpenConfig = { [weak self] in
             guard let self else { return }
@@ -209,6 +213,18 @@ final class WindowManager {
             object: nil, queue: .main
         ) { [weak self] _ in
             self?.activeSpaceChanged()
+        }
+        NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.refreshDesktopBar()
+        }
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.refreshDesktopBar()
         }
 
         arrangeAllVisible()

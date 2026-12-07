@@ -19,9 +19,13 @@ endif
 
 PREFIX ?= /usr/local
 SWIFT_TEST_FLAGS ?=
+SIGN_IDENTITY ?= -
+APP_BUNDLE := .build/Vindu.app
+DMG_PATH := .build/Vindu.dmg
+DMGBUILD_VENV := .build/dmgbuild-venv
 BORDER_TEST_BINARY := .build/vindu-tests/border-engine-tests
 
-.PHONY: build test test-border check-template release install uninstall clean
+.PHONY: build test test-border check-template release app dmg install uninstall clean
 
 build:
 	swift build
@@ -41,8 +45,24 @@ release:
 	swift build -c release
 	# Ad-hoc signing keeps a stable code identity so the Accessibility grant
 	# survives rebuilds of the same source tree.
-	codesign --force --sign - .build/release/vindud
-	codesign --force --sign - .build/release/vinductl
+	codesign --force --options runtime --sign "$(SIGN_IDENTITY)" .build/release/vindud
+	codesign --force --options runtime --sign "$(SIGN_IDENTITY)" .build/release/vinductl
+
+app: release
+	./scripts/package-app.sh \
+		--vindud .build/release/vindud \
+		--vinductl .build/release/vinductl \
+		--output "$(APP_BUNDLE)" \
+		--sign-identity "$(SIGN_IDENTITY)"
+
+dmg: app
+	@if [ ! -x "$(DMGBUILD_VENV)/bin/dmgbuild" ] && ! command -v dmgbuild >/dev/null 2>&1; then \
+		python3 -m venv "$(DMGBUILD_VENV)" && "$(DMGBUILD_VENV)/bin/pip" install --quiet --only-binary=:all: --require-hashes -r packaging/dmg/requirements.txt; \
+	fi
+	./scripts/build-dmg.sh \
+		--app "$(APP_BUNDLE)" \
+		--output "$(DMG_PATH)" \
+		--sign-identity "$(SIGN_IDENTITY)"
 
 install: release
 	install -d $(PREFIX)/bin
@@ -54,6 +74,7 @@ uninstall:
 
 clean:
 	swift package clean
+	rm -rf "$(APP_BUNDLE)" "$(DMG_PATH)" "$(DMGBUILD_VENV)"
 
 # The default config template ships inside the binary; the example file must
 # stay byte-identical so docs and first-run behavior never drift apart.
