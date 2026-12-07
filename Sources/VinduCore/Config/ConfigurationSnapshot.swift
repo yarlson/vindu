@@ -272,6 +272,30 @@ public enum NativeBarItem: Equatable, Hashable {
         case .plugin(let id): return "plugin:\(id)"
         }
     }
+
+    public init?(configName: String) {
+        switch configName {
+        case "workspaces": self = .workspaces
+        case "application": self = .application
+        case "menus": self = .menus
+        case "pause": self = .pause
+        case "mode": self = .mode
+        case "layout": self = .layout
+        case "windows": self = .windows
+        case "date": self = .date
+        case "battery": self = .battery
+        case "network": self = .network
+        case "keyboard": self = .keyboard
+        case "volume": self = .volume
+        case "weather": self = .weather
+        default:
+            let prefix = "plugin:"
+            guard configName.hasPrefix(prefix) else { return nil }
+            let id = String(configName.dropFirst(prefix.count))
+            guard !id.isEmpty else { return nil }
+            self = .plugin(id)
+        }
+    }
 }
 
 public struct NativeBarColors: Equatable {

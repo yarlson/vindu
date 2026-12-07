@@ -40,9 +40,7 @@ final class DaemonCoordinator {
     var configPath: String { controller.path }
     var activeSnapshot: ConfigurationSnapshot? { controller.activeSnapshot }
     var currentStatus: ConfigStatus { controller.status(daemonState: daemonState) }
-    var isRunning: Bool { windowManager != nil }
     var isWaitingForAccessibility: Bool { windowManager == nil && controller.activeSnapshot != nil }
-    var wroteCanonicalDefaultConfig: Bool { wroteCanonicalDefault }
     var connectedMonitorNames: [String] {
         windowManager?.monitorMgr.monitors.map(\.name) ?? []
     }

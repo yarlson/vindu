@@ -3,7 +3,6 @@ import ServiceManagement
 import VinduDaemonSupport
 
 enum VinduAppIdentity {
-    static let bundleIdentifier = "dev.yarlson.vindu"
     static let displayName = "Vindu"
     static let accessibilitySettingsURL = URL(
         string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"

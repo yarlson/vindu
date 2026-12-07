@@ -74,13 +74,13 @@ struct SettingsModelTests {
         let (model, saved) = makeModel(initial: initial)
 
         // Move workspaces from right to left before menus.
-        model.moveBarItem(.workspaces, to: .left, before: .menus)
+        model.reorderBarItem(.workspaces, to: .left, over: .menus, persist: true)
         #expect(model.snapshot.ui.bar.left == [.workspaces, .menus])
         #expect(!model.snapshot.ui.bar.right.contains(.workspaces))
         #expect(model.errorMessage == nil)
 
         // Drag weather into center auto-populates valid coordinates.
-        model.moveBarItem(.weather, to: .center)
+        model.reorderBarItem(.weather, to: .center, over: nil, persist: true)
         #expect(model.snapshot.ui.bar.center.contains(.weather))
         #expect(model.snapshot.ui.bar.weather != nil)
         #expect(model.errorMessage == nil)

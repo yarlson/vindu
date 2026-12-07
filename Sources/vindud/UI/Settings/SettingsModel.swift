@@ -56,45 +56,7 @@ enum BarZone: String, CaseIterable, Identifiable {
 }
 
 extension UTType {
-    static let vinduBarItem = UTType(exportedAs: "dev.yarlson.vindu.bar-item", conformingTo: .data)
     static let vinduWorkspaceChip = UTType(exportedAs: "dev.yarlson.vindu.workspace-chip", conformingTo: .data)
-}
-
-struct DraggedBarItem: Codable, Hashable, Transferable {
-    let configName: String
-
-    init(_ item: NativeBarItem) {
-        self.configName = item.configName
-    }
-
-    init(configName: String) {
-        self.configName = configName
-    }
-
-    var item: NativeBarItem? {
-        switch configName {
-        case "workspaces": return .workspaces
-        case "application": return .application
-        case "menus": return .menus
-        case "pause": return .pause
-        case "mode": return .mode
-        case "layout": return .layout
-        case "windows": return .windows
-        case "date": return .date
-        case "battery": return .battery
-        case "network": return .network
-        case "keyboard": return .keyboard
-        case "volume": return .volume
-        case "weather": return .weather
-        default:
-            guard let id = configName.removingPrefix("plugin:"), !id.isEmpty else { return nil }
-            return .plugin(id)
-        }
-    }
-
-    static var transferRepresentation: some TransferRepresentation {
-        CodableRepresentation(contentType: .vinduBarItem)
-    }
 }
 
 struct DraggedWorkspace: Codable, Hashable, Transferable {
@@ -266,49 +228,6 @@ final class SettingsModel {
         let placed = Set(snapshot.ui.bar.allItems)
         let configuredPlugins = snapshot.ui.bar.plugins.keys.sorted().map(NativeBarItem.plugin)
         return (NativeBarItem.allBuiltins + configuredPlugins).filter { !placed.contains($0) }
-    }
-
-    func moveBarItem(_ item: NativeBarItem, to zone: BarZone, before target: NativeBarItem? = nil) {
-        if case .plugin(let id) = item, snapshot.ui.bar.plugins[id] == nil {
-            return
-        }
-        var left = snapshot.ui.bar.left.filter { $0 != item }
-        var center = snapshot.ui.bar.center.filter { $0 != item }
-        var right = snapshot.ui.bar.right.filter { $0 != item }
-
-        func insert(into items: inout [NativeBarItem]) {
-            if let target, let index = items.firstIndex(of: target) {
-                items.insert(item, at: index)
-            } else {
-                items.append(item)
-            }
-        }
-
-        switch zone {
-        case .left: insert(into: &left)
-        case .center: insert(into: &center)
-        case .right: insert(into: &right)
-        }
-
-        var weather = snapshot.ui.bar.weather
-        if item == .weather && weather == nil {
-            weather = NativeBarWeather(latitude: 37.7749, longitude: -122.4194, refreshMinutes: 15)
-        }
-
-        updateBar { bar in
-            NativeBarConfiguration(
-                enabled: bar.enabled,
-                position: bar.position,
-                height: bar.height,
-                left: left,
-                center: center,
-                right: right,
-                colors: bar.colors,
-                workspaceAppIcon: bar.workspaceAppIcon,
-                weather: weather,
-                plugins: bar.plugins
-            )
-        }
     }
 
     /// Direction-aware live reorder for drag-and-drop across pills and zones.

@@ -183,11 +183,6 @@ final class OnboardingModel {
         startAccessibilityPolling()
     }
 
-    func openAccessibilitySettings() {
-        openAccessibilitySettingsAction()
-        startAccessibilityPolling()
-    }
-
     func startAccessibilityPolling(interval: TimeInterval = 0.5) {
         guard !accessibilityGranted else { return }
         stopAccessibilityPolling()

@@ -21,7 +21,6 @@ final class StatusItem: NSObject {
             let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
             if let button = item.button {
                 button.image = Self.makeStatusIcon()
-                if button.image == nil { button.title = "⊞" }
             }
             item.menu = buildMenu()
             self.item = item

@@ -171,7 +171,7 @@ final class DesktopBar {
             view.onWorkspaceSelected = { [weak self] workspaceID in
                 self?.onWorkspaceSelected?(workspaceID, monitor.id)
             }
-            view.onMenuButtonSelected = { [weak self] index, anchor in
+            view.onMenuSelected = { [weak self] index, anchor in
                 self?.menuBar.toggle(index, anchorView: anchor)
             }
             view.onPointerHoverChanged = { [weak self] hovering in
@@ -361,8 +361,7 @@ private final class UnconstrainedPanel: NSPanel {
 
 final class DesktopBarView: NSView {
     var onWorkspaceSelected: ((Int) -> Void)?
-    var onMenuSelected: ((Int) -> Void)?
-    var onMenuButtonSelected: ((Int, NSView) -> Void)?
+    var onMenuSelected: ((Int, NSView) -> Void)?
     var onPointerHoverChanged: ((Bool) -> Void)?
 
     private let left = NSStackView()
@@ -532,8 +531,7 @@ final class DesktopBarView: NSView {
                 stack.addArrangedSubview(DesktopBarMenusView(
                     menus: menus, colors: configuration.colors, metrics: metrics,
                     onSelect: { [weak self] index, anchor in
-                        self?.onMenuSelected?(index)
-                        self?.onMenuButtonSelected?(index, anchor)
+                        self?.onMenuSelected?(index, anchor)
                     }
                 ))
             default:

@@ -174,7 +174,7 @@ extension ConfigurationColor {
     }
 }
 
-/// Wrapping horizontal layout shared by Bar Settings and Workspaces Settings.
+/// Wrapping horizontal chip layout used by Workspaces Settings.
 struct FlowWrap: Layout {
     var spacing: CGFloat = 6
 

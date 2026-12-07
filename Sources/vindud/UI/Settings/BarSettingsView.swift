@@ -736,7 +736,7 @@ private func loadDroppedBarItem(from info: DropInfo, perform: @escaping @MainAct
     guard let provider = info.itemProviders(for: [.plainText]).first else { return false }
     _ = provider.loadObject(ofClass: NSString.self) { object, _ in
         guard let raw = object as? String,
-              let item = DraggedBarItem(configName: raw).item else { return }
+              let item = NativeBarItem(configName: raw) else { return }
         DispatchQueue.main.async {
             perform(item)
         }

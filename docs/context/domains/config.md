@@ -125,8 +125,9 @@ and broadcasts `configreloaded`. Layout runtime overrides survive a config reloa
 
 A failed reload keeps the active snapshot. GUI Settings edits serialize a
 candidate `ConfigurationSnapshot` canonically through `ConfigurationSerializer`,
-validate it through `ConfigurationCompiler`, and atomically replace `vindu.toml`
-so the watcher and controller remain the single activation path. `vinductl config status` reports the
+validate it through `ConfigurationCompiler`, atomically replace `vindu.toml`,
+and activate directly through `ConfigurationController` while suppressing the
+duplicate `ConfigWatcher` reload. `vinductl config status` reports the
 selected path, daemon state, active schema, latest attempt, rejected diagnostics,
 and runtime warnings. `vinductl config reload` requests a load and reports success
 or failure. `vinductl config check [path]` compiles a file offline, never contacts

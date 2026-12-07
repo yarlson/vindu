@@ -9,7 +9,7 @@
 
 ## Code identity and notarization
 
-macOS TCC binds the Accessibility grant to the app's `CFBundleIdentifier` (`dev.yarlson.vindu`) and code signature Designated Requirement. Production releases sign inside-out (`Contents/MacOS/vinductl`, then `Vindu.app`, then `Vindu.dmg`) with a persistent `Developer ID Application` certificate, Hardened Runtime (`--options runtime`), and secure timestamps (`--timestamp`), so Accessibility grants survive app upgrades. Release DMGs are notarized with `xcrun notarytool submit --wait` (App Store Connect API key) and stapled with `xcrun stapler staple` via `scripts/notarize.sh`.
+macOS TCC binds the Accessibility grant to the app's `CFBundleIdentifier` (`dev.yarlson.vindu`) and code signature Designated Requirement. Production releases sign inside-out (`Contents/MacOS/vinductl`, then `Vindu.app`, then `Vindu.dmg`) with a persistent `Developer ID Application` certificate, Hardened Runtime (`--options runtime`), and secure timestamps (`--timestamp`), so Accessibility grants survive app upgrades. Release builds notarize and staple both `Vindu.app` (via a temporary ZIP before DMG assembly) and the final `Vindu.dmg` using `xcrun notarytool submit --wait` (App Store Connect API key) and `xcrun stapler staple` via `scripts/notarize.sh`.
 
 ## Login startup and legacy service migration
 
@@ -26,8 +26,8 @@ Pushing a `vX.Y.Z` tag drives the entire release on `macos-26`:
 1. Validate tag syntax, commit match, non-existence of GitHub release, and presence of signing, notarization, and Homebrew tap secrets.
 2. Run `make test` on the tagged commit.
 3. Import the Developer ID `.p12` certificate into an ephemeral CI keychain (deleted in an `if: always()` cleanup step).
-4. Build per-triple (`arm64` + `x86_64`) release binaries, `lipo` into universal binaries, package `Vindu.app` via `scripts/package-app.sh`, and sign inside-out with Developer ID + Hardened Runtime.
-5. Build a deterministic headless styled Retina DMG (`Vindu-vX.Y.Z-macos-universal.dmg`) via `dmgbuild` (`packaging/dmg/settings.py`), sign it, notarize it via `scripts/notarize.sh`, staple it, and compute `checksums.txt`.
+4. Build per-triple (`arm64` + `x86_64`) release binaries, `lipo` into universal binaries, package `Vindu.app` via `scripts/package-app.sh`, sign inside-out with Developer ID + Hardened Runtime, and notarize and staple `Vindu.app` (via a temporary ZIP).
+5. Build a deterministic headless styled Retina DMG (`Vindu-vX.Y.Z-macos-universal.dmg`) via `dmgbuild` (`packaging/dmg/settings.py`), sign it, notarize and staple the DMG via `scripts/notarize.sh`, and compute `checksums.txt`.
 6. Render `Casks/vindu.rb` from `packaging/vindu.cask.rb.tmpl`, remove legacy `Formula/vindu.rb` if present, ensure `tap_migrations.json` maps `"vindu": "yarlson/tap"`, and validate with `ruby -c` and `brew style --only-cops Cask`.
 7. Attest build provenance (`actions/attest-build-provenance`) on the DMG and create the GitHub Release (`Vindu-vX.Y.Z-macos-universal.dmg` and `checksums.txt`).
 8. Round-trip verify the published DMG: download from the release URL, verify SHA-256, validate stapler ticket, mount read-only via `diskutil image attach`, check `spctl --assess --type execute`, universal architectures, and `--version` on both binaries.

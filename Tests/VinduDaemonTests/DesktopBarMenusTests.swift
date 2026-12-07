@@ -52,7 +52,7 @@ struct DesktopBarMenusTests {
     @Test func clickingATitleReportsItsIndex() throws {
         let view = try render(DesktopBarMenus(titles: titles), on: main)
         var selected: [Int] = []
-        view.onMenuSelected = { selected.append($0) }
+        view.onMenuSelected = { index, _ in selected.append(index) }
 
         menuButtons(in: view)[1].performClick(nil)
 
