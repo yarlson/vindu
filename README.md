@@ -1,8 +1,13 @@
-# vindu
-
-[![CI](https://github.com/yarlson/vindu/actions/workflows/ci.yml/badge.svg)](https://github.com/yarlson/vindu/actions/workflows/ci.yml)
-
-A dynamic tiling window manager for macOS.
+<div align="center">
+  <img src="assets/vindu-logo.png" alt="Vindu logo" width="112" height="112">
+  <h1>vindu</h1>
+  <p>A dynamic tiling window manager for macOS.</p>
+  <p>
+    <a href="https://github.com/yarlson/vindu/actions/workflows/ci.yml"><img src="https://github.com/yarlson/vindu/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+    <img src="https://img.shields.io/badge/macOS-15%2B-0f172a?logo=apple&logoColor=white" alt="macOS 15+">
+    <img src="https://img.shields.io/badge/arch-Apple%20Silicon%20%26%20Intel-0f172a" alt="Apple Silicon and Intel">
+  </p>
+</div>
 
 ![Vindu, a dynamic tiling window manager for macOS](assets/vindu-hero.png)
 
