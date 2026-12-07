@@ -829,33 +829,6 @@ struct GeneralSettingsView: View {
                 .vinduSurfaceCard()
 
                 VStack(alignment: .leading, spacing: 12) {
-                    Label("macOS Menu Bar & Dock", systemImage: "menubar.dock.rectangle")
-                        .font(.headline)
-
-                    VinduToggleRow(
-                        title: "Auto-Hide macOS Menu Bar",
-                        subtitle: "Hides the system menu bar immediately across displays.",
-                        isOn: Binding(
-                            get: { model.systemMenuBarAutoHidden },
-                            set: { model.setSystemMenuBarAutoHidden($0) }
-                        )
-                    )
-
-                    Divider()
-
-                    VinduToggleRow(
-                        title: "Auto-Hide macOS Dock",
-                        subtitle: "Automatically hides the Dock (restarts Dock to apply).",
-                        isOn: Binding(
-                            get: { model.dockAutoHidden },
-                            set: { model.setDockAutoHidden($0) }
-                        )
-                    )
-                }
-                .padding(16)
-                .vinduSurfaceCard()
-
-                VStack(alignment: .leading, spacing: 12) {
                     Label("Command-Line Tool (`vinductl`)", systemImage: "terminal.fill")
                         .font(.headline)
                     HStack {
