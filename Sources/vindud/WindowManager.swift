@@ -214,6 +214,18 @@ final class WindowManager {
         ) { [weak self] _ in
             self?.activeSpaceChanged()
         }
+        NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.refreshDesktopBar()
+        }
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.refreshDesktopBar()
+        }
 
         arrangeAllVisible()
         refreshDesktopBar()

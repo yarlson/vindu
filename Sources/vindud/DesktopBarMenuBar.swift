@@ -7,31 +7,74 @@ import VinduCore
 struct DesktopBarMenuBarOwner: Equatable {
     let processIdentifier: pid_t
     let focusedSurface: WindowID?
+    let monitorID: CGDirectDisplayID?
+
+    init(processIdentifier: pid_t,
+         focusedSurface: WindowID?,
+         monitorID: CGDirectDisplayID? = nil) {
+        self.processIdentifier = processIdentifier
+        self.focusedSurface = focusedSurface
+        self.monitorID = monitorID
+    }
+}
+
+enum DesktopBarMenuTitleKind: Equatable {
+    case apple
+    case application
+    case regular
 }
 
 struct DesktopBarMenuTitle: Equatable {
     let title: String
     /// Where the system menu bar keeps the title, in top-left global
-    /// coordinates, even while it is hidden. The app opens the dropdown below it.
+    /// coordinates, even while it is hidden. `.zero` for in-process
+    /// `NSApp.mainMenu` titles laid out with intrinsic button sizing.
     let frame: CGRect
+    let kind: DesktopBarMenuTitleKind?
+
+    init(title: String, frame: CGRect, kind: DesktopBarMenuTitleKind? = nil) {
+        self.title = title
+        self.frame = frame
+        self.kind = kind
+    }
+
+    func resolvedKind(at index: Int) -> DesktopBarMenuTitleKind {
+        if let kind { return kind }
+        if index == 0 { return .apple }
+        if index == 1 { return .application }
+        return .regular
+    }
 }
 
 struct DesktopBarMenus: Equatable {
     var titles: [DesktopBarMenuTitle] = []
     var openIndex: Int?
+    /// Monitor that hosts in-process `NSApp.mainMenu` titles when `titles` do
+    /// not carry system AX menu-bar frames.
+    var targetMonitorID: CGDirectDisplayID?
+
+    var usesSystemFrames: Bool {
+        titles.first.map { $0.frame.width > 0 } ?? false
+    }
 
     /// The owner's menus belong to one display's menu bar.
     func isShown(on monitor: Monitor) -> Bool {
-        titles.first.map { monitor.frame.contains($0.frame.origin) } ?? false
+        if let targetMonitorID {
+            return !titles.isEmpty && monitor.id == targetMonitorID
+        }
+        return titles.first.map { monitor.frame.contains($0.frame.origin) } ?? false
     }
 
     func titleIndex(at point: CGPoint) -> Int? {
-        titles.firstIndex { $0.frame.contains(point) }
+        guard usesSystemFrames else { return nil }
+        return titles.firstIndex { $0.frame.contains(point) }
     }
 }
 
 /// Opens the menu bar owner's own dropdowns through Accessibility, so the
 /// desktop bar shows exactly the menus of the hidden system menu bar.
+/// When Vindu itself owns the menu bar (Settings / Onboarding), reads
+/// `NSApp.mainMenu` directly in-process to avoid AX self-deadlock.
 /// Main-thread only.
 final class DesktopBarMenuBar {
     var onChange: (() -> Void)?
@@ -46,6 +89,7 @@ final class DesktopBarMenuBar {
     private var owner: DesktopBarMenuBarOwner?
     private var menuBar: AXUIElement?
     private var items: [AXUIElement] = []
+    private var localSubmenus: [NSMenu] = []
     private var tracking: Timer?
     private var pending: (index: Int, pressedAt: Date)?
     private var hovered: Int?
@@ -62,7 +106,11 @@ final class DesktopBarMenuBar {
 
     /// Behaves like a click on the system menu bar: it opens the title's
     /// dropdown, switches to it from another open one, or closes it when open.
-    func toggle(_ index: Int) {
+    func toggle(_ index: Int, anchorView: NSView? = nil) {
+        if localSubmenus.indices.contains(index) {
+            openLocalMenu(index, anchorView: anchorView)
+            return
+        }
         guard items.indices.contains(index) else { return }
         let open = selectedIndex()
         if let open {
@@ -75,13 +123,26 @@ final class DesktopBarMenuBar {
         press(index)
     }
 
+    private func openLocalMenu(_ index: Int, anchorView: NSView?) {
+        guard let anchorView else { return }
+        let submenu = localSubmenus[index]
+        setOpenIndex(index)
+        submenu.popUp(positioning: nil,
+                      at: NSPoint(x: 0, y: anchorView.bounds.minY - 4),
+                      in: anchorView)
+        setOpenIndex(nil)
+    }
+
     private func read(_ owner: DesktopBarMenuBarOwner?) {
         menuBar = nil
         items = []
+        localSubmenus = []
         menus = DesktopBarMenus()
+        guard let owner else { return }
         // An Accessibility request to our own process would wait on the main
-        // thread that sends it.
-        guard let owner, owner.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
+        // thread that sends it, so read NSApp.mainMenu directly in-process.
+        if owner.processIdentifier == ProcessInfo.processInfo.processIdentifier {
+            readLocalMainMenu(targetMonitorID: owner.monitorID)
             return
         }
         let app = AXUIElementCreateApplication(owner.processIdentifier)
@@ -93,11 +154,31 @@ final class DesktopBarMenuBar {
         for child in children {
             guard let title: String = value(child, kAXTitleAttribute),
                   let frame = frame(of: child), frame.width > 0 else { continue }
-            titles.append(DesktopBarMenuTitle(title: title, frame: frame))
+            let kind: DesktopBarMenuTitleKind = titles.isEmpty
+                ? .apple
+                : (titles.count == 1 ? .application : .regular)
+            titles.append(DesktopBarMenuTitle(title: title, frame: frame, kind: kind))
             items.append(child)
         }
         self.menuBar = menuBar
         menus = DesktopBarMenus(titles: titles)
+    }
+
+    private func readLocalMainMenu(targetMonitorID: CGDirectDisplayID?) {
+        guard let mainMenu = NSApp.mainMenu else { return }
+        var titles: [DesktopBarMenuTitle] = []
+        var submenus: [NSMenu] = []
+        for item in mainMenu.items where !item.isHidden {
+            guard let submenu = item.submenu, !submenu.items.isEmpty else { continue }
+            let title = submenu.title.isEmpty ? item.title : submenu.title
+            guard !title.isEmpty else { continue }
+            let kind: DesktopBarMenuTitleKind = titles.isEmpty ? .application : .regular
+            titles.append(DesktopBarMenuTitle(title: title, frame: .zero, kind: kind))
+            submenus.append(submenu)
+        }
+        guard !titles.isEmpty else { return }
+        localSubmenus = submenus
+        menus = DesktopBarMenus(titles: titles, targetMonitorID: targetMonitorID)
     }
 
     private func press(_ index: Int) {
@@ -196,27 +277,48 @@ final class DesktopBarMenuBar {
 }
 
 /// The menu titles, each placed over the frame the system menu bar keeps for
-/// it, so the app's dropdown opens directly below the title.
+/// it so the app's dropdown opens directly below the title (or laid out using
+/// intrinsic widths for in-process `NSApp.mainMenu` items).
 final class DesktopBarMenusView: NSView {
     init(menus: DesktopBarMenus, colors: NativeBarColors, metrics: DesktopBarMetrics,
-         onSelect: @escaping (Int) -> Void) {
+         onSelect: @escaping (Int, NSView) -> Void) {
         super.init(frame: .zero)
-        let start = menus.titles.first?.frame.minX ?? 0
-        let end = menus.titles.last?.frame.maxX ?? start
-        for (index, title) in menus.titles.enumerated() {
-            let button = DesktopBarMenuButton(title: title.title, index: index,
-                                              open: menus.openIndex == index,
-                                              colors: colors, metrics: metrics)
-            button.frame = NSRect(x: title.frame.minX - start, y: 0,
-                                  width: title.frame.width, height: metrics.pillHeight)
-            button.onClick = onSelect
-            addSubview(button)
+        let totalWidth: CGFloat
+        if menus.usesSystemFrames {
+            let start = menus.titles.first?.frame.minX ?? 0
+            let end = menus.titles.last?.frame.maxX ?? start
+            for (index, title) in menus.titles.enumerated() {
+                let button = DesktopBarMenuButton(title: title.title, index: index,
+                                                  kind: title.resolvedKind(at: index),
+                                                  open: menus.openIndex == index,
+                                                  colors: colors, metrics: metrics)
+                button.frame = NSRect(x: title.frame.minX - start, y: 0,
+                                      width: title.frame.width, height: metrics.pillHeight)
+                button.onClick = onSelect
+                addSubview(button)
+            }
+            totalWidth = max(0, end - start)
+        } else {
+            var cursorX: CGFloat = 0
+            let horizontalPadding: CGFloat = 14
+            for (index, title) in menus.titles.enumerated() {
+                let button = DesktopBarMenuButton(title: title.title, index: index,
+                                                  kind: title.resolvedKind(at: index),
+                                                  open: menus.openIndex == index,
+                                                  colors: colors, metrics: metrics)
+                let width = ceil(button.fittingSize.width) + horizontalPadding
+                button.frame = NSRect(x: cursorX, y: 0, width: width, height: metrics.pillHeight)
+                button.onClick = onSelect
+                addSubview(button)
+                cursorX += width
+            }
+            totalWidth = cursorX
         }
         wantsLayer = true
         layer?.masksToBounds = true
         translatesAutoresizingMaskIntoConstraints = false
         heightAnchor.constraint(equalToConstant: metrics.pillHeight).isActive = true
-        let width = widthAnchor.constraint(equalToConstant: end - start)
+        let width = widthAnchor.constraint(equalToConstant: totalWidth)
         width.priority = .defaultHigh
         width.isActive = true
     }
@@ -228,24 +330,25 @@ final class DesktopBarMenusView: NSView {
 
 final class DesktopBarMenuButton: NSButton {
     let index: Int
-    var onClick: ((Int) -> Void)?
+    var onClick: ((Int, NSView) -> Void)?
 
-    init(title: String, index: Int, open: Bool, colors: NativeBarColors,
-         metrics: DesktopBarMetrics) {
+    init(title: String, index: Int, kind: DesktopBarMenuTitleKind, open: Bool,
+         colors: NativeBarColors, metrics: DesktopBarMetrics) {
         self.index = index
         super.init(frame: .zero)
 
         let foreground = NSColor(vinduColor: colors.foreground.displayColor)
-        if index == 0 {
+        switch kind {
+        case .apple:
             image = NSImage(systemSymbolName: "apple.logo", accessibilityDescription: title)?
                 .withSymbolConfiguration(.init(pointSize: metrics.iconPointSize, weight: .regular))
             imagePosition = .imageOnly
             self.title = ""
             setAccessibilityLabel(title)
-        } else {
+        case .application, .regular:
             attributedTitle = NSAttributedString(string: title, attributes: [
                 .font: NSFont.systemFont(ofSize: metrics.primaryFontSize,
-                                         weight: index == 1 ? .bold : .regular),
+                                         weight: kind == .application ? .bold : .regular),
                 .foregroundColor: foreground,
             ])
         }
@@ -267,6 +370,6 @@ final class DesktopBarMenuButton: NSButton {
     }
 
     @objc private func selectMenu() {
-        onClick?(index)
+        onClick?(index, self)
     }
 }

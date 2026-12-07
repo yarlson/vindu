@@ -171,8 +171,8 @@ final class DesktopBar {
             view.onWorkspaceSelected = { [weak self] workspaceID in
                 self?.onWorkspaceSelected?(workspaceID, monitor.id)
             }
-            view.onMenuSelected = { [weak self] index in
-                self?.menuBar.toggle(index)
+            view.onMenuButtonSelected = { [weak self] index, anchor in
+                self?.menuBar.toggle(index, anchorView: anchor)
             }
             view.onPointerHoverChanged = { [weak self] hovering in
                 self?.handlePointerHoverChanged(hovering, monitorID: monitor.id)
@@ -294,8 +294,14 @@ final class DesktopBar {
                                  snapshot: DesktopBarSnapshot) {
         let pids = Self.appIconProcessIdentifiers(configuration: configuration, snapshot: snapshot)
         appIcons = appIcons.filter { pids.contains($0.key) }
+        let ownPID = ProcessInfo.processInfo.processIdentifier
         for pid in pids where appIcons[pid] == nil {
-            appIcons[pid] = NSRunningApplication(processIdentifier: pid)?.icon
+            if pid == ownPID {
+                appIcons[pid] = NSApp.applicationIconImage
+                    ?? NSRunningApplication(processIdentifier: pid)?.icon
+            } else {
+                appIcons[pid] = NSRunningApplication(processIdentifier: pid)?.icon
+            }
         }
     }
 
@@ -356,6 +362,7 @@ private final class UnconstrainedPanel: NSPanel {
 final class DesktopBarView: NSView {
     var onWorkspaceSelected: ((Int) -> Void)?
     var onMenuSelected: ((Int) -> Void)?
+    var onMenuButtonSelected: ((Int, NSView) -> Void)?
     var onPointerHoverChanged: ((Bool) -> Void)?
 
     private let left = NSStackView()
@@ -414,7 +421,7 @@ final class DesktopBarView: NSView {
         }
         // The system opens each dropdown under the frame its menu bar keeps
         // for the title, so leading menus start where that menu bar starts.
-        if configuration.left.first == .menus, menus.isShown(on: monitor),
+        if configuration.left.first == .menus, menus.usesSystemFrames, menus.isShown(on: monitor),
            let first = menus.titles.first {
             leftLeading?.constant = first.frame.minX - monitor.frame.minX
         } else {
@@ -524,7 +531,10 @@ final class DesktopBarView: NSView {
                 guard menus.isShown(on: monitor) else { continue }
                 stack.addArrangedSubview(DesktopBarMenusView(
                     menus: menus, colors: configuration.colors, metrics: metrics,
-                    onSelect: { [weak self] index in self?.onMenuSelected?(index) }
+                    onSelect: { [weak self] index, anchor in
+                        self?.onMenuSelected?(index)
+                        self?.onMenuButtonSelected?(index, anchor)
+                    }
                 ))
             default:
                 guard let presentation = indicatorPresentation(
